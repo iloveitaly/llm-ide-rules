@@ -1,6 +1,7 @@
 ---
 paths:
-  - "mise*toml, .mise/tasks/**/*"
+  - "mise*toml"
+  - ".mise/tasks/**/*"
 ---
 
 ## Mise

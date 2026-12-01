@@ -118,7 +118,6 @@ def test_streaming_checkout_creates_user_and_links_order(
     )
 ```
 
-
 ## Pytest Tests
 
 - Look first to `app.factories.*` instead of `app.models.*` to generate any required database state
@@ -174,7 +173,6 @@ def test_calculate_quote_unknown_county(client):
 * `tests/integration/` for browser tests
 * Reusable test helpers go in `tests/**/utils.py`.
 * Duplicating assertion setup once or twice is fine; beyond that, put it in `tests/**/assertions.py`
-
 
 ## Python Route Tests
 

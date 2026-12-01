@@ -106,8 +106,6 @@ Pay careful attention to these instructions when running tests, generating datab
   2. I explained product purpose, business rules, or domain behavior that isn't obvious from reading the code.
   3. A non-obvious multi-step debugging loop uncovered a durable root cause that cannot live as a single callsite comment.
   4. An existing rule, memory, doc, or skill proved wrong, stale, or incomplete, or we built a repeatable multi-step workflow that lacks a skill.
-
-
 ## Alembic Migrations
 
 - Migrations must stay compatible with offline SQL generation.
@@ -170,7 +168,6 @@ op.execute(
 )
 ```
 
-
 ## Fastapi
 
 - Raise `ClientError` (`app.routes.errors`) instead of `HTTPException`. See the `ClientError` docstring for further instructions and usage.
@@ -182,17 +179,14 @@ op.execute(
 - Use the typed route helpers in `app/generated/fastapi_typed_routes.py` for all URL generation.
 - User-facing errors must not name internals. 3rd party API errors (Stripe, Clerk, etc) or internal implementation jargon should exist in error messages displayed to the browser. Think hard about user-facing error messages and make it clear what the user should do next.
 
-
 ## Frontend Tests
 
 - Do not add unit tests that duplicate Playwright coverage. Only add unit tests for edge cases which are not covered by Playwright.
-
 
 ## Mise
 
 - Docs: https://mise.jdx.dev/llms.txt
 - When using mise tasks prefer `#MISE` comments over shell implementation of argument parsing, input validation, etc
-
 
 ## Shell Scripts
 
@@ -202,7 +196,6 @@ op.execute(
 - Add a `Description:` comment at the top of the script to describe what the script does. 1-4 lines max.
 - Document conditional exits with a one-line explanation if it's not obvious.
 - Add line breaks between logical groups of code.
-
 
 ## Justfiles
 
@@ -225,7 +218,6 @@ set shell := ["zsh", "-ceuB", "-o", "pipefail", "-o", "extended_glob"]
 # determines what shell to use for [script]
 set script-interpreter := ["zsh", "-euB", "-o", "pipefail", "-o", "extended_glob"]
 ```
-
 
 ## Python App
 
@@ -404,7 +396,6 @@ class Distribution(BaseModel, TimestampsMixin, SoftDeletionMixin, table=True):
         return self.where(Order.distribution_id == self.id).count()
 ```
 
-
 ## Python
 
 When writing Python:
@@ -475,7 +466,6 @@ params = f.compact({"city": city, "stateCode": stateCode})
 
 * Use the `whenever` library for datetime + time instead of the stdlib date library. `Instant.now().format_iso()`
 * DateTime mutation should explicitly opt in to a specific timezone `SystemDateTime.now().add(days=-7)`
-
 
 ## React Router
 
@@ -568,7 +558,6 @@ function TheComponent() {
   // remember to display errors by checking `error`
 }
 ```
-
 
 ## React
 
@@ -670,11 +659,9 @@ return (
 
 * Use `text-blue-link` for styling any simple `<a>` tags
 
-
 ## Shell
 
 - Assume zsh for any shell scripts. The latest version of modern utilities like ripgrep (rg), fdfind (fd), bat, httpie (http), zq (zed), jq, procs, rsync are installed and you can request I install additional utilities.
-
 
 ## Typescript
 
@@ -706,7 +693,6 @@ Here's how frontend code is organized in `web/app/`:
 * Use `Temporal` for any date or time manipulation. You can assume it's available in the browser.
 * DateTime objects should always be converted to UTC before included in any API request. Never send a timestamp with the user's timezone.
 * Unless otherwise specified, do not shift server-provided times based on the user's timezone.
-
 
 ## Terraform
 
@@ -831,7 +817,6 @@ Note the blank `#` if a file requires a longer explanation. Prefer bullets over 
 * `deployment_state.tf` stores the terraform state in a remote bucket. This should only exist in the root module.
 * `Justfile` contains the commands to run the terraform code. Never run it directly.
 * `locals.tf` most modules should have dedicated file to store various local variables to DRY up the codebase and make sure consistent string constants are used across the project.
-
 
 ## Secrets
 
