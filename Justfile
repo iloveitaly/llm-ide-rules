@@ -1,7 +1,9 @@
 
-# Line recipes and [script] recipes both use zsh with strict mode.
-set shell := ["zsh", "-euo", "pipefail", "-c"]
-set script-interpreter := ["zsh", "-euo", "pipefail"]
+# zsh is the default shell under macos, let's mirror it everywhere
+set shell := ["zsh", "-ceuB", "-o", "pipefail", "-o", "extended_glob"]
+
+# determines what shell to use for [script]
+set script-interpreter := ["zsh", "-euB", "-o", "pipefail", "-o", "extended_glob"]
 
 # Ensure gh commands never trigger an interactive pager
 export GH_PAGER := "cat"
@@ -13,7 +15,7 @@ setup:
     # Calling the CLI tool installs a .pth file into the virtualenv for nice tracebacks
     uv run beautiful-traceback
     # Keep IDE-specific rule files in sync with instructions.md
-    if [ -f instructions.md ]; then uvx llm-ide-rules explode; fi
+    if [ -f instructions.md ]; then uv run llm-ide-rules explode; fi
     @echo "activate: source ./.venv/bin/activate"
 
 # Build the package
@@ -65,13 +67,20 @@ docker_up:
 docker_down:
 	docker compose down
 
-# Upgrade tool versions, python dependencies, and optionally bump pyproject.toml constraints
+# Switch stale mise backends, upgrade tool versions, actions lockfile, and python dependencies
 [script]
 [arg("bump_constraints", long="bump-constraints", value="true", help="Bump pyproject.toml minimum constraints using uv-bump")]
 upgrade bump_constraints="false":
     mise self-update --yes
+    # upgrade keeps the backend recorded in mise.lock; switch first so the bump installs from the registry's current backend
+    mise backends switch --yes
     mise upgrade --yes --local
-    uv sync --all-groups --all-extras -U
+    mise lock
+
+    gh extension install --force github/gh-actions-lock --pin v0.5.1
+    gh actions-lock --relock
+
+    uv sync --python "$(mise which python)" --all-groups --all-extras -U
 
     if [ "{{bump_constraints}}" = "true" ]; then
         echo "Bumping pyproject.toml minimum constraints with uv-bump..."

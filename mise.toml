@@ -4,7 +4,7 @@ python = "3.14"
 uv = "latest"
 direnv = "latest"
 gitleaks = "latest"
-"github:casey/just" = "latest"
+just = "latest"
 
 [bootstrap.packages]
 "apt:zsh" = { os = "linux" }
