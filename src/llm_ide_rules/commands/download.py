@@ -1,116 +1,110 @@
 "download command: download LLM instruction files from GitHub repositories"
 
+import io
 import os
 import re
-import tempfile
 import zipfile
-from pathlib import Path
+from collections.abc import Iterator
+from pathlib import Path, PurePosixPath
 from typing import Annotated
 
 import requests
 import typer
 
-from llm_ide_rules.commands.explode import explode_implementation
+from llm_ide_rules.clients import CLIENTS, plan_explode
 from llm_ide_rules.constants import (
-    SHARED_DOTAGENTS_DEFAULT_EXCLUDES,
-    VALID_AGENTS,
+    EXPLODE_AGENTS,
     ensure_agents_adapter,
     parse_client_names,
 )
 from llm_ide_rules.detect import describe_resolved_agents, resolve_target_agents
 from llm_ide_rules.log import log
+from llm_ide_rules.markdown_parser import (
+    filter_markdown_by_globs,
+    parse_instruction_doc,
+    parse_source_document,
+)
+from llm_ide_rules.models import InstructionDoc
 from llm_ide_rules.utils import preserve_custom_content
 
 DEFAULT_REPO = "iloveitaly/llm-ide-rules"
-DEFAULT_BRANCH = "master"
+DEFAULT_BRANCH = "HEAD"
+
+_GITHUB_URL_RE = re.compile(
+    r"""
+    https?://github\.com/   # match scheme and domain
+    ([^/]+/[^/]+)           # capture group 1: user/repo path
+    /?.*                    # optional trailing slash and rest of URL
+    """,
+    re.VERBOSE,
+)
 
 
 def normalize_repo(repo: str) -> str:
-    """Normalize repository input to user/repo format.
+    "normalize repository input (user/repo or GitHub URL) to owner/repo"
 
-    Handles both formats:
-    - user/repo (unchanged)
-    - https://github.com/user/repo/ (extracts user/repo)
-    """
-    # if it's already in user/repo format, return as-is
-    if "/" in repo and not repo.startswith("http"):
-        return repo
-
-    # extract user/repo from github URL
-    github_pattern = re.compile(
-        r"""
-        https?://github\.com/   # match scheme and domain
-        ([^/]+/[^/]+)           # capture group 1: user/repo path
-        /?.*                    # optional trailing slash and rest of URL
-        """,
-        re.VERBOSE,
-    )
-    match = github_pattern.match(repo)
-
+    cleaned = repo.strip()
+    match = _GITHUB_URL_RE.match(cleaned)
     if match:
-        return match.group(1)
+        cleaned = match.group(1)
 
-    # if no pattern matches, assume it's already in the correct format
-    return repo
+    cleaned = cleaned.rstrip("/").removesuffix(".git")
 
-
-# define what files/directories each instruction type includes
-# for explode-supported agents, download instructions.md and generate locally
-# directories listed here are created by explode and removed by delete
-# clients whose standing rules live in AGENTS.md have no directories of their own
-INSTRUCTION_TYPES = {
-    "cursor": {
-        "directories": [".cursor/rules"],
-        "files": [],
-        "include_patterns": [],
-    },
-    "github": {
-        "directories": [".github/instructions"],
-        "files": [".github/copilot-instructions.md"],
-        "include_patterns": [],
-    },
-    "claude": {
-        "directories": [".claude/rules"],
-        "files": [],
-        "include_patterns": [],
-    },
-    "antigravity": {
-        "directories": [],
-        "files": [],
-        "include_patterns": [],
-    },
-    "grok": {
-        "directories": [".agents/rules"],
-        "files": [],
-        "include_patterns": [],
-    },
-    "opencode": {
-        "directories": [],
-        "files": [],
-        "include_patterns": [],
-    },
-    "codex": {
-        "directories": [],
-        "files": [],
-        "include_patterns": [],
-    },
-    "agents": {
-        "directories": [],
-        "files": [],
-        "generated_files": ["AGENTS.md"],
-        "recursive_files": ["AGENTS.md"],
-    },
-}
-
-# default types to download when no specific types are specified
-# grok and codex share .agents/ with antigravity; exclude them to avoid duplicate work
-DEFAULT_TYPES = [
-    k for k in INSTRUCTION_TYPES if k not in SHARED_DOTAGENTS_DEFAULT_EXCLUDES
-]
+    return cleaned
 
 
-def download_and_extract_repo(repo: str, branch: str = DEFAULT_BRANCH) -> Path:
-    "download a GitHub repository as a ZIP and extract it to a temporary directory"
+class ZipRepo:
+    """
+    In-memory reader over a downloaded GitHub archive ZIP without disk extraction.
+    """
+
+    def __init__(self, raw_bytes: bytes) -> None:
+        self._files: dict[PurePosixPath, bytes] = {}
+        raw_entries: list[tuple[PurePosixPath, bytes]] = []
+
+        with zipfile.ZipFile(io.BytesIO(raw_bytes), "r") as archive:
+            for info in archive.infolist():
+                if info.is_dir():
+                    continue
+                posix_path = PurePosixPath(info.filename)
+                if posix_path.is_absolute() or ".." in posix_path.parts:
+                    raise ValueError(f"Unsafe path in archive: {info.filename}")
+                raw_entries.append((posix_path, archive.read(info.filename)))
+
+        if not raw_entries:
+            raise ValueError("Archive contains no files")
+
+        first_parts = {
+            entry[0].parts[0] for entry in raw_entries if len(entry[0].parts) > 1
+        }
+        strip_prefix = len(first_parts) == 1 and all(
+            len(entry[0].parts) > 1 for entry in raw_entries
+        )
+
+        for entry_path, data in raw_entries:
+            rel_path = (
+                PurePosixPath(*entry_path.parts[1:]) if strip_prefix else entry_path
+            )
+            self._files[rel_path] = data
+
+    def has_file(self, rel_path: str) -> bool:
+        "return true if rel_path exists inside the archive"
+
+        return PurePosixPath(rel_path) in self._files
+
+    def read_text(self, rel_path: str) -> str:
+        "read UTF-8 text for rel_path from the archive"
+
+        return self._files[PurePosixPath(rel_path)].decode("utf-8")
+
+    def iter_files(self) -> Iterator[tuple[PurePosixPath, bytes]]:
+        "yield (relative_path, bytes) pairs for all files in the archive"
+
+        yield from self._files.items()
+
+
+def fetch_repo_zip(repo: str, branch: str = DEFAULT_BRANCH) -> ZipRepo:
+    "download a GitHub repository archive ZIP into memory"
 
     normalized_repo = normalize_repo(repo)
     zip_url = f"https://github.com/{normalized_repo}/archive/{branch}.zip"
@@ -123,7 +117,7 @@ def download_and_extract_repo(repo: str, branch: str = DEFAULT_BRANCH) -> Path:
         url=zip_url,
     )
 
-    headers = {}
+    headers: dict[str, str] = {}
     github_token = os.environ.get("GITHUB_TOKEN")
     if github_token:
         headers["Authorization"] = f"Bearer {github_token}"
@@ -132,213 +126,104 @@ def download_and_extract_repo(repo: str, branch: str = DEFAULT_BRANCH) -> Path:
     try:
         response = requests.get(zip_url, headers=headers, timeout=30)
         response.raise_for_status()
-    except requests.RequestException as e:
+        return ZipRepo(response.content)
+    except (requests.RequestException, zipfile.BadZipFile, ValueError) as e:
         log.error("failed to download repository", error=str(e), url=zip_url)
+        typer.echo(
+            typer.style(f"Failed to download repository: {e}", fg=typer.colors.RED),
+            err=True,
+        )
         raise typer.Exit(1) from e
 
-    # create temporary directory and file
-    temp_dir = Path(tempfile.mkdtemp())
-    zip_path = temp_dir / "repo.zip"
 
-    # write ZIP content
-    zip_path.write_bytes(response.content)
-
-    # extract ZIP
-    extract_dir = temp_dir / "extracted"
-    extract_dir.mkdir(exist_ok=True)
-
-    with zipfile.ZipFile(zip_path, "r") as zip_ref:
-        zip_ref.extractall(extract_dir)
-
-    # find the extracted repository directory (should be the only directory)
-    repo_dirs = [d for d in extract_dir.iterdir() if d.is_dir()]
-    if not repo_dirs:
-        log.error("no directories found in extracted zip")
-        raise typer.Exit(1)
-
-    repo_dir = repo_dirs[0]
-    log.info("repository extracted", path=repo_dir)
-
-    return repo_dir
-
-
-def copy_instruction_files(
-    repo_dir: Path,
+def _copy_legacy_files(
+    zip_repo: ZipRepo,
     instruction_types: list[str],
-    target_dir: Path,
-    exclude_filenames: set[str] | None = None,
-):
-    "copy instruction files from the repository to the target directory"
+    target_path: Path,
+) -> list[str]:
+    "copy pre-exploded files when upstream repository lacks instructions.md"
 
-    copied_items = []
+    copied_items: list[str] = []
+    all_entries = list(zip_repo.iter_files())
 
     for inst_type in instruction_types:
-        if inst_type not in INSTRUCTION_TYPES:
-            log.warning("unknown instruction type", type=inst_type)
+        client = CLIENTS.get(inst_type)
+        if client is None:
             continue
 
-        config = INSTRUCTION_TYPES[inst_type]
-
-        # copy directories
-        for dir_name in config["directories"]:
-            source_dir = repo_dir / dir_name
-            target_subdir = target_dir / dir_name
-
-            if source_dir.exists():
-                log.info(
-                    "copying directory",
-                    source=source_dir,
-                    target=target_subdir,
-                )
-
-                # create target directory
-                target_subdir.mkdir(parents=True, exist_ok=True)
-
-                # copy all files from source to target
-                copy_directory_contents(
-                    source_dir,
-                    target_subdir,
-                    config.get("exclude_patterns", []),
-                    config.get("include_patterns", []),
-                    exclude_filenames=exclude_filenames,
-                )
-                copied_items.append(f"{dir_name}/")
-
-        # copy individual files
-        for file_name in config["files"]:
-            source_file = repo_dir / file_name
-            target_file = target_dir / file_name
-
-            if source_file.exists():
-                log.info("copying file", source=source_file, target=target_file)
-
-                # create parent directories if needed
-                target_file.parent.mkdir(parents=True, exist_ok=True)
-
-                # copy file
-                target_file.write_bytes(source_file.read_bytes())
-                copied_items.append(file_name)
-
-        # copy recursive files (search throughout repository)
-        for file_pattern in config.get("recursive_files", []):
-            copied_recursive = copy_recursive_files(repo_dir, target_dir, file_pattern)
-            copied_items.extend(copied_recursive)
-
-    return copied_items
-
-
-def copy_recursive_files(
-    repo_dir: Path, target_dir: Path, file_pattern: str
-) -> list[str]:
-    """Recursively copy files matching pattern, preserving directory structure.
-
-    Only copies files to locations where the target directory already exists.
-    Warns and skips files where target directories don't exist.
-
-    Args:
-        repo_dir: Source repository directory
-        target_dir: Target directory to copy to
-        file_pattern: File pattern to search for (e.g., "AGENTS.md")
-
-    Returns:
-        List of copied file paths relative to target_dir
-    """
-    copied_items = []
-
-    # find all matching files recursively
-    matching_files = list(repo_dir.rglob(file_pattern))
-
-    for source_file in matching_files:
-        # calculate relative path from repo root
-        relative_path = source_file.relative_to(repo_dir)
-        target_file = target_dir / relative_path
-
-        # check if target directory already exists
-        target_parent = target_file.parent
-        if not target_parent.exists():
-            log.warning(
-                "target directory does not exist, skipping file copy",
-                target_directory=target_parent,
-                file=relative_path,
-            )
-            continue
-
-        log.info("copying recursive file", source=source_file, target=target_file)
-
-        # copy file (parent directory already exists)
-        target_file.write_bytes(source_file.read_bytes())
-        copied_items.append(str(relative_path))
-
-    return copied_items
-
-
-def copy_directory_contents(
-    source_dir: Path,
-    target_dir: Path,
-    exclude_patterns: list[str],
-    include_patterns: list[str] | None = None,
-    exclude_filenames: set[str] | None = None,
-):
-    "recursively copy directory contents, excluding specified patterns"
-
-    include_patterns = include_patterns or []
-    for item in source_dir.rglob("*"):
-        if item.is_file():
-            relative_path = item.relative_to(source_dir)
-            relative_str = str(relative_path)
-
-            if exclude_filenames:
-                file_stem = item.name.split(".")[0]
-                if (
-                    file_stem in exclude_filenames
-                    or item.stem in exclude_filenames
-                    or (
-                        item.parent != source_dir
-                        and item.parent.name in exclude_filenames
-                    )
-                ):
-                    log.debug(
-                        "excluding file matching excluded section", file=relative_str
-                    )
+        for dir_name in client.managed_dirs:
+            dir_prefix = PurePosixPath(dir_name)
+            dir_copied = False
+            for rel_path, data in all_entries:
+                try:
+                    sub_rel = rel_path.relative_to(dir_prefix)
+                except ValueError:
                     continue
+                dest = target_path / dir_name / Path(sub_rel.as_posix())
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(data)
+                dir_copied = True
 
-            # check if file matches any exclude pattern
-            should_exclude = False
-            pattern = ""
-            for pattern in exclude_patterns:
-                if pattern.endswith("/*"):
-                    # pattern like "workflows/*" - exclude if path starts with "workflows/"
-                    pattern_prefix = pattern[:-1]  # remove the "*"
-                    if relative_str.startswith(pattern_prefix):
-                        should_exclude = True
-                        break
-                elif relative_str == pattern:
-                    should_exclude = True
-                    break
+            if dir_copied:
+                copied_items.append(f"Downloaded: {dir_name}/")
 
-            if should_exclude:
-                log.debug("excluding file", file=relative_str, pattern=pattern)
+        for file_name in client.managed_files:
+            if not zip_repo.has_file(file_name):
                 continue
+            dest = target_path / file_name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(zip_repo._files[PurePosixPath(file_name)])
+            copied_items.append(f"Downloaded: {file_name}")
 
-            # check if file matches any include pattern (if any provided)
-            if include_patterns:
-                matched_include = False
-                for include_pattern in include_patterns:
-                    # match against filename only, or full relative path
-                    if item.match(include_pattern):
-                        matched_include = True
-                        break
-
-                if not matched_include:
-                    log.debug(
-                        "skipping file (not matched in include_patterns)",
-                        file=relative_str,
+        for file_pattern in client.recursive_files:
+            for rel_path, data in all_entries:
+                if rel_path.name != file_pattern:
+                    continue
+                dest = target_path / Path(rel_path.as_posix())
+                if not dest.parent.exists():
+                    log.warning(
+                        "target directory does not exist, skipping file copy",
+                        target_directory=dest.parent,
+                        file=rel_path.as_posix(),
                     )
                     continue
+                dest.write_bytes(data)
+                copied_items.append(f"Downloaded: {rel_path.as_posix()}")
 
-            target_file = target_dir / relative_path
-            target_file.parent.mkdir(parents=True, exist_ok=True)
-            target_file.write_bytes(item.read_bytes())
+    return copied_items
+
+
+def _remove_stale_omitted_files(
+    remote_content: str,
+    omitted_headers: list[str],
+    instruction_types: list[str],
+    target_path: Path,
+    written_rel_paths: set[Path],
+) -> None:
+    "remove previously exploded files belonging to sections omitted by filters"
+
+    if not omitted_headers:
+        return
+
+    omitted_set = set(omitted_headers)
+    remote_doc = parse_instruction_doc(remote_content)
+    omitted_sections = tuple(
+        sec for sec in remote_doc.sections if sec.title in omitted_set
+    )
+    if not omitted_sections:
+        return
+
+    stale_plan = plan_explode(
+        InstructionDoc(sections=omitted_sections),
+        instruction_types,
+        target_path,
+    )
+    for artifact in stale_plan.artifacts:
+        if artifact.rel_path in written_rel_paths:
+            continue
+        stale_file = target_path / artifact.rel_path
+        if stale_file.is_file():
+            stale_file.unlink()
 
 
 def download_main(
@@ -386,68 +271,27 @@ def download_main(
         ),
     ] = False,
 ):
-    """Download LLM instruction files from GitHub repositories.
+    "download LLM instruction files from a GitHub repository and explode them"
 
-    This command replaces the legacy download.sh script and provides more flexibility
-    in selecting what to download and from which repository.
-
-    Examples:
-
-    \b
-    # Download everything from the default repository
-    llm_ide_rules download
-
-    \b
-    # Download only Cursor and GitHub instructions
-    llm_ide_rules download cursor github
-    llm_ide_rules download cursor,github
-
-    \b
-    # Download from a different repository
-    llm_ide_rules download --repo other-user/other-repo
-
-    \b
-    # Download to a specific directory
-    llm_ide_rules download --target ./my-project
-
-    \b
-    # Exclude sections matching glob patterns
-    llm_ide_rules download --exclude-glob "**/*.py"
-
-    \b
-    # Include only sections matching glob patterns
-    llm_ide_rules download --include-glob "**/*.py"
-
-    \b
-    # Exclude sections with headers matching a regex pattern
-    llm_ide_rules download --exclude-regex "Python|React"
-
-    \b
-    # Explode directly without saving instructions.md to disk
-    llm_ide_rules download --inline
-    """
     target_path = Path(target_dir).resolve()
     target_path.mkdir(parents=True, exist_ok=True)
 
-    instruction_types = parse_client_names(instruction_types)
-
-    # use detected types, then runtime environment, then default types
-    if not instruction_types:
-        instruction_types, source = resolve_target_agents(
-            target_path, fallback=DEFAULT_TYPES
+    resolved_types = parse_client_names(instruction_types)
+    if not resolved_types:
+        resolved_types, source = resolve_target_agents(
+            target_path, fallback=list(EXPLODE_AGENTS)
         )
-        if message := describe_resolved_agents(source, instruction_types):
+        if message := describe_resolved_agents(source, resolved_types):
             typer.echo(message)
 
-    instruction_types = ensure_agents_adapter(instruction_types)
+    resolved_types = ensure_agents_adapter(resolved_types)
 
-    # validate instruction types
-    invalid_types = [t for t in instruction_types if t not in INSTRUCTION_TYPES]
+    invalid_types = [t for t in resolved_types if t not in CLIENTS]
     if invalid_types:
         log.error(
             "invalid instruction types",
             invalid_types=invalid_types,
-            valid_types=list(INSTRUCTION_TYPES.keys()),
+            valid_types=list(CLIENTS.keys()),
         )
         error_msg = f"Invalid instruction types: {', '.join(invalid_types)}"
         typer.echo(typer.style(error_msg, fg=typer.colors.RED), err=True)
@@ -457,193 +301,79 @@ def download_main(
         "starting download",
         repo=repo,
         branch=branch,
-        instruction_types=instruction_types,
+        instruction_types=resolved_types,
         target_dir=target_path,
     )
 
-    # download and extract repository
-    repo_dir = download_and_extract_repo(repo, branch)
+    zip_repo = fetch_repo_zip(repo, branch)
+    copied_items: list[str] = []
 
-    exclude_glob_list: list[str] = []
-    if isinstance(exclude_glob, str):
-        exclude_glob_list = [str(exclude_glob)]
-    elif exclude_glob:
-        exclude_glob_list = [str(item) for item in exclude_glob]
+    if zip_repo.has_file("instructions.md"):
+        raw_remote = zip_repo.read_text("instructions.md")
+        exclude_glob_list = list(exclude_glob or [])
+        include_glob_list = list(include_glob or [])
+        exclude_regex_pattern = exclude_regex or None
 
-    include_glob_list: list[str] = []
-    if isinstance(include_glob, str):
-        include_glob_list = [str(include_glob)]
-    elif include_glob:
-        include_glob_list = [str(item) for item in include_glob]
-
-    exclude_regex_pattern = (
-        exclude_regex if isinstance(exclude_regex, str) and exclude_regex else None
-    )
-
-    # identify omitted filenames from source instructions if present
-    omitted_filenames: set[str] = set()
-    instructions_src = repo_dir / "instructions.md"
-    if (
-        exclude_glob_list or include_glob_list or exclude_regex_pattern
-    ) and instructions_src.exists():
-        from llm_ide_rules.constants import header_to_filename
-        from llm_ide_rules.markdown_parser import filter_markdown_by_globs
-
-        _, omitted_headers = filter_markdown_by_globs(
-            instructions_src.read_text(encoding="utf-8"),
+        filtered_remote, omitted_headers = filter_markdown_by_globs(
+            raw_remote,
             exclude_globs=exclude_glob_list,
             include_globs=include_glob_list,
             exclude_regex=exclude_regex_pattern,
         )
-        omitted_filenames.update(header_to_filename(h) for h in omitted_headers)
-
-    staging_dir: Path | None = None
-
-    try:
-        # copy instruction files
-        copied_items = [
-            f"Downloaded: {item}"
-            for item in copy_instruction_files(
-                repo_dir,
-                instruction_types,
-                target_path,
-                exclude_filenames=omitted_filenames,
+        if omitted_headers:
+            log.info(
+                "omitted sections matching filters",
+                omitted=omitted_headers,
             )
-        ]
 
-        # instructions.md is the explode source; stage it when --inline
-        sources_copied = False
+        dst = target_path / "instructions.md"
+        local_content = dst.read_text(encoding="utf-8") if dst.is_file() else ""
+        merged_content = preserve_custom_content(filtered_remote, local_content)
 
-        # only copy source files if we have at least one agent that uses explode
-        has_explode_agent = any(t in VALID_AGENTS for t in instruction_types)
+        if not inline:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_text(merged_content, encoding="utf-8")
+            copied_items.append("Downloaded: instructions.md")
 
-        if inline:
-            staging_dir = Path(tempfile.mkdtemp())
+        doc = parse_source_document(merged_content).merged_for_explode()
+        plan = plan_explode(doc, resolved_types, target_path)
 
-        if has_explode_agent:
-            source_file = "instructions.md"
-            src = repo_dir / source_file
-            dst = target_path / source_file
-            if src.exists():
-                if inline:
-                    log.info(
-                        "staging source file in temporary directory",
-                        source=src,
-                    )
-                else:
-                    log.info("copying source file", source=src, target=dst)
-                    dst.parent.mkdir(parents=True, exist_ok=True)
+        for warning in plan.warnings:
+            typer.secho(warning, fg=typer.colors.YELLOW, err=True)
 
-                local_content = ""
-                if dst.exists():
-                    local_content = dst.read_text(encoding="utf-8")
+        written_rel_paths: set[Path] = set()
+        for artifact in plan.artifacts:
+            dest = target_path / artifact.rel_path
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(artifact.content, encoding="utf-8")
+            written_rel_paths.add(artifact.rel_path)
 
-                remote_content = src.read_text(encoding="utf-8")
-                if exclude_glob_list or include_glob_list or exclude_regex_pattern:
-                    from llm_ide_rules.markdown_parser import (
-                        filter_markdown_by_globs,
-                    )
+        for agent in resolved_types:
+            copied_items.append(f"Generated: {agent} rules")
 
-                    remote_content, omitted_headers = filter_markdown_by_globs(
-                        remote_content,
-                        exclude_globs=exclude_glob_list,
-                        include_globs=include_glob_list,
-                        exclude_regex=exclude_regex_pattern,
-                    )
-                    if omitted_headers:
-                        log.info(
-                            "omitted sections matching glob filters",
-                            source_file=source_file,
-                            omitted=omitted_headers,
-                        )
+        _remove_stale_omitted_files(
+            raw_remote,
+            omitted_headers,
+            resolved_types,
+            target_path,
+            written_rel_paths,
+        )
+    else:
+        copied_items = _copy_legacy_files(zip_repo, resolved_types, target_path)
 
-                file_content = preserve_custom_content(remote_content, local_content)
+    if copied_items:
+        success_msg = f"Downloaded/Generated items in {target_path}:"
+        typer.echo(typer.style(success_msg, fg=typer.colors.GREEN))
+        for item in copied_items:
+            typer.echo(f"  - {item}")
+        return
 
-                if inline:
-                    assert staging_dir is not None
-                    (staging_dir / source_file).write_text(
-                        file_content, encoding="utf-8"
-                    )
-                else:
-                    dst.write_text(file_content, encoding="utf-8")
-                    copied_items.append(f"Downloaded: {source_file}")
-
-                sources_copied = True
-
-        if omitted_filenames:
-            for filename in omitted_filenames:
-                stale_paths = [
-                    target_path / f".cursor/rules/{filename}.mdc",
-                    target_path / f".claude/rules/{filename}.md",
-                    target_path / f".agents/rules/{filename}.md",
-                    target_path / f".github/instructions/{filename}.instructions.md",
-                ]
-                for stale in stale_paths:
-                    if stale.is_file():
-                        stale.unlink()
-
-        # generate rule files locally for supported agents
-        explodable_agents = [t for t in instruction_types if t in VALID_AGENTS]
-
-        if explodable_agents:
-            source_exists = (
-                (staging_dir / "instructions.md").exists()
-                if (inline and staging_dir)
-                else (target_path / "instructions.md").exists()
-            )
-            if not sources_copied and not source_exists:
-                log.warning(
-                    "source file instructions.md missing, generation might fail"
-                )
-
-            input_instructions: str | Path = "instructions.md"
-            if inline and staging_dir and (staging_dir / "instructions.md").exists():
-                input_instructions = staging_dir / "instructions.md"
-
-            for agent in explodable_agents:
-                log.info("generating rules locally", agent=agent)
-                try:
-                    explode_implementation(
-                        input_file=input_instructions,
-                        agent=agent,
-                        working_dir=target_path,
-                    )
-                    copied_items.append(f"Generated: {agent} rules")
-                except (OSError, ValueError, TypeError, KeyError) as e:
-                    log.error("failed to generate rules", agent=agent, error=str(e))
-                    typer.echo(
-                        f"Warning: Failed to generate rules for {agent}: {e}", err=True
-                    )
-
-        if copied_items:
-            success_msg = f"Downloaded/Generated items in {target_path}:"
-            typer.echo(typer.style(success_msg, fg=typer.colors.GREEN))
-            for item in copied_items:
-                typer.echo(f"  - {item}")
-        else:
-            log.info("no files were copied or generated")
-
-            # build list of expected files
-            expected_files = []
-            for inst_type in instruction_types:
-                config = INSTRUCTION_TYPES[inst_type]
-                expected_files.extend(config.get("directories", []))
-                expected_files.extend(config.get("files", []))
-                expected_files.extend(config.get("recursive_files", []))
-
-            error_msg = "No matching instruction files found in the repository."
-            typer.echo(typer.style(error_msg, fg=typer.colors.RED), err=True)
-
-            if expected_files:
-                typer.echo("\nExpected files/directories:", err=True)
-                for expected in expected_files:
-                    typer.echo(f"  - {expected}", err=True)
-
-    finally:
-        # clean up temporary directory
-        import shutil
-
-        if staging_dir and staging_dir.exists():
-            shutil.rmtree(staging_dir, ignore_errors=True)
-
-        shutil.rmtree(repo_dir.parent.parent, ignore_errors=True)
+    log.info("no files were copied or generated")
+    typer.echo(
+        typer.style(
+            "No matching instruction files found in the repository.",
+            fg=typer.colors.RED,
+        ),
+        err=True,
+    )
+    raise typer.Exit(1)

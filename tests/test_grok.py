@@ -1,13 +1,13 @@
-"""Tests for Grok CLI agent integration."""
+"""Tests for Grok CLI client integration."""
 
-import os
-import tempfile
 from pathlib import Path
 
 from typer.testing import CliRunner
 
 from llm_ide_rules import app
-from llm_ide_rules.agents.grok import GrokAgent
+from llm_ide_rules.clients import get_client
+from llm_ide_rules.markdown_parser import render_instruction_doc
+from llm_ide_rules.models import InstructionDoc, RuleSection
 
 
 def normalize_whitespace(text: str) -> str:
@@ -25,9 +25,9 @@ def extract_sections(text: str) -> dict[str, str]:
     if marker in text:
         text = text.split(marker, 1)[0]
 
-    sections = {}
-    current_section = None
-    current_content = []
+    sections: dict[str, str] = {}
+    current_section: str | None = None
+    current_content: list[str] = []
 
     for line in text.split("\n"):
         if line.startswith("## "):
@@ -44,72 +44,67 @@ def extract_sections(text: str) -> dict[str, str]:
     return sections
 
 
-def test_grok_write_rule():
-    """Test that GrokAgent writes rules with correct YAML frontmatter."""
-    agent = GrokAgent()
-    with tempfile.TemporaryDirectory() as temp_dir:
-        temp_path = Path(temp_dir)
-        rules_dir = temp_path / ".agents/rules"
+def test_grok_write_rule(tmp_path: Path):
+    """Test that Grok backend renders rules with correct YAML frontmatter."""
+    client = get_client("grok")
+    doc = InstructionDoc(
+        preamble="General rules.",
+        sections=(
+            RuleSection(
+                title="Python",
+                slug="python",
+                body="Python rules here.",
+                globs=("*.py",),
+                apply_mode="glob",
+                description="Python development rules",
+            ),
+            RuleSection(
+                title="React",
+                slug="react",
+                body="React rules.",
+                apply_mode="manual",
+                description="React frontend rules",
+            ),
+        ),
+    )
 
-        # 1. Test standard rule with glob pattern
-        agent.write_rule(
-            content_lines=["## Python\n", "Python rules here.\n"],
-            filename="python",
-            rules_dir=rules_dir,
-            glob_pattern="*.py",
-            description="Python development rules",
-        )
+    artifacts, _ = client.backend.render(doc, tmp_path)
+    by_path = {a.rel_path.as_posix(): a.content for a in artifacts}
 
-        rule_file = rules_dir / "python.md"
-        assert rule_file.exists()
-        content = rule_file.read_text()
-        assert "description: Python development rules" in content
-        assert 'globs: ["*.py"]' in content
-        assert "alwaysApply: false" in content
-        assert "Python rules here." in content
+    python_content = by_path[".agents/rules/python.md"]
+    assert "description: Python development rules" in python_content
+    assert 'globs: ["*.py"]' in python_content
+    assert "alwaysApply: false" in python_content
+    assert "Python rules here." in python_content
 
-        # 2. Test manual rule
-        agent.write_rule(
-            content_lines=["## React\n", "React rules.\n"],
-            filename="react",
-            rules_dir=rules_dir,
-            glob_pattern="manual",
-            description="React frontend rules",
-        )
+    react_content = by_path[".agents/rules/react.md"]
+    assert "description: React frontend rules" in react_content
+    assert "globs: []" in react_content
+    assert "alwaysApply: false" in react_content
 
-        rule_file = rules_dir / "react.md"
-        assert rule_file.exists()
-        content = rule_file.read_text()
-        assert "description: React frontend rules" in content
-        assert "globs: []" in content
-        assert "alwaysApply: false" in content
-
-        # 3. Test general/always-apply rule
-        agent.write_rule(
-            content_lines=["General rules.\n"],
-            filename="general",
-            rules_dir=rules_dir,
-            glob_pattern=None,
-            description="General rules",
-        )
-
-        rule_file = rules_dir / "general.md"
-        assert rule_file.exists()
-        content = rule_file.read_text()
-        assert "description: General rules" in content
-        assert "globs: []" in content
-        assert "alwaysApply: true" in content
+    general_content = by_path[".agents/rules/general.md"]
+    assert "description: General Instructions" in general_content
+    assert "globs: []" in general_content
+    assert "alwaysApply: true" in general_content
 
 
-def test_roundtrip_grok_instructions():
+def test_grok_detected_from_agents_rules_dir(tmp_path: Path):
+    """Exploding grok creates .agents/rules and subsequent detection recognizes grok."""
+    runner = CliRunner()
+    (tmp_path / "instructions.md").write_text("## Python\n\nPython rules.\n")
+
+    explode_result = runner.invoke(app, ["explode", "grok", "--target", str(tmp_path)])
+    assert explode_result.exit_code == 0
+
+    exploded_result = runner.invoke(app, ["exploded", "--target", str(tmp_path)])
+    assert exploded_result.exit_code == 0
+    assert exploded_result.stdout.strip().splitlines() == ["grok"]
+
+
+def test_roundtrip_grok_instructions(tmp_path: Path):
     """Test explode -> implode grok produces equivalent instructions.md."""
     runner = CliRunner()
-
-    with tempfile.TemporaryDirectory() as temp_dir:
-        original_cwd = os.getcwd()
-        os.chdir(temp_dir)
-        try:
-            original_content = """# Sample Instructions
+    original_content = """# Sample Instructions
 
 ## Python
 
@@ -129,55 +124,46 @@ Here are React rules for frontend development.
 
 Use functional components and hooks.
 """
+    (tmp_path / "instructions.md").write_text(original_content, encoding="utf-8")
 
-            Path("instructions.md").write_text(original_content)
+    explode_result = runner.invoke(app, ["explode", "grok", "--target", str(tmp_path)])
+    assert explode_result.exit_code == 0
+    assert (tmp_path / ".agents/rules/python.md").exists()
+    assert (tmp_path / ".agents/rules/react.md").exists()
 
-            explode_result = runner.invoke(app, ["explode", "grok"])
-            assert explode_result.exit_code == 0
+    implode_result = runner.invoke(
+        app,
+        ["implode", "grok", "--output", "roundtrip.md", "--target", str(tmp_path)],
+    )
+    assert implode_result.exit_code == 0
 
-            assert Path(".agents/rules/python.md").exists()
-            assert Path(".agents/rules/react.md").exists()
+    roundtrip_content = (tmp_path / "roundtrip.md").read_text(encoding="utf-8")
+    original_sections = extract_sections(original_content)
+    roundtrip_sections = extract_sections(roundtrip_content)
 
-            implode_result = runner.invoke(app, ["implode", "grok", "roundtrip.md"])
-            assert implode_result.exit_code == 0
-
-            roundtrip_content = Path("roundtrip.md").read_text()
-
-            original_sections = extract_sections(original_content)
-            roundtrip_sections = extract_sections(roundtrip_content)
-
-            assert set(original_sections.keys()) == set(roundtrip_sections.keys())
-
-            for section_name in original_sections:
-                assert normalize_whitespace(
-                    original_sections[section_name]
-                ) == normalize_whitespace(roundtrip_sections[section_name])
-        finally:
-            os.chdir(original_cwd)
+    assert set(original_sections.keys()) == set(roundtrip_sections.keys())
+    for section_name in original_sections:
+        assert normalize_whitespace(
+            original_sections[section_name]
+        ) == normalize_whitespace(roundtrip_sections[section_name])
 
 
-def test_bundle_rules_skips_title_description():
-    """Test bundle_rules skips Description when it matches the title/name, but preserves distinct descriptions."""
-    agent = GrokAgent()
-    with tempfile.TemporaryDirectory() as temp_dir:
-        temp_path = Path(temp_dir)
-        rules_dir = temp_path / ".agents/rules"
-        rules_dir.mkdir(parents=True)
+def test_bundle_rules_skips_title_description(tmp_path: Path):
+    """Test collect skips Description when it matches the title, preserving distinct ones."""
+    client = get_client("grok")
+    rules_dir = tmp_path / ".agents/rules"
+    rules_dir.mkdir(parents=True)
 
-        # Rule whose description is just the name
-        (rules_dir / "react.md").write_text(
-            "---\ndescription: React\nglobs: []\nalwaysApply: true\n---\n\n## React\n\nReact instructions.\n"
-        )
-        # Rule with a distinct description
-        (rules_dir / "python.md").write_text(
-            "---\ndescription: Python coding style\nglobs: []\nalwaysApply: true\n---\n\n## Python\n\nPython instructions.\n"
-        )
+    (rules_dir / "react.md").write_text(
+        "---\ndescription: React\nglobs: []\nalwaysApply: true\n---\n\n## React\n\nReact instructions.\n"
+    )
+    (rules_dir / "python.md").write_text(
+        "---\ndescription: Python coding style\nglobs: []\nalwaysApply: true\n---\n\n## Python\n\nPython instructions.\n"
+    )
 
-        output_file = temp_path / "instructions.md"
-        agent.bundle_rules(output_file)
-
-        bundled = output_file.read_text()
-        assert "## React" in bundled
-        assert "Description: React" not in bundled
-        assert "## Python" in bundled
-        assert "Description: Python coding style" in bundled
+    doc = client.backend.collect(tmp_path)
+    bundled = render_instruction_doc(doc)
+    assert "## React" in bundled
+    assert "Description: React" not in bundled
+    assert "## Python" in bundled
+    assert "Description: Python coding style" in bundled

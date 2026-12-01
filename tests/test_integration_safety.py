@@ -1,86 +1,65 @@
-import tempfile
+"""Integration safety test verifying delete preserves user-owned .github files."""
+
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 from typer.testing import CliRunner
 
 from llm_ide_rules import app
 
+from tests.utils import make_repo_zip
 
-def test_integration_delete_safety_with_external_repo():
-    """
-    Integration test that:
-    1. Sets up a temp directory with 'user-owned' files (.github/dependabot.yml, etc.)
-    2. Downloads instructions from an external repo (iloveitaly/python-package-prompts)
-    3. Runs delete --everything
-    4. Verifies that downloaded files are gone but user files remain.
-    """
+
+@patch("llm_ide_rules.commands.download.requests.get")
+def test_integration_delete_safety_with_legacy_repo(mock_get: Mock, tmp_path: Path):
+    """Download legacy pre-exploded files, run delete --everything, verify user files remain."""
     runner = CliRunner()
 
-    with tempfile.TemporaryDirectory() as temp_dir:
-        temp_path = Path(temp_dir)
+    github_dir = tmp_path / ".github"
+    workflows_dir = github_dir / "workflows"
+    workflows_dir.mkdir(parents=True)
 
-        # 1. Setup user-owned files
-        github_dir = temp_path / ".github"
-        workflows_dir = github_dir / "workflows"
-        workflows_dir.mkdir(parents=True)
+    dependabot_file = github_dir / "dependabot.yml"
+    dependabot_file.write_text(
+        "version: 2\nupdates:\n  - package-ecosystem: pip", encoding="utf-8"
+    )
 
-        dependabot_file = github_dir / "dependabot.yml"
-        dependabot_file.write_text("version: 2\nupdates:\n  - package-ecosystem: pip")
+    workflow_file = workflows_dir / "ci.yml"
+    workflow_file.write_text("name: CI\non: [push]", encoding="utf-8")
 
-        workflow_file = workflows_dir / "ci.yml"
-        workflow_file.write_text("name: CI\non: [push]")
+    response = Mock()
+    response.content = make_repo_zip(
+        {
+            ".cursor/rules/python.mdc": "---\ndescription: Python\n---\n## Python\nRule",
+            ".github/instructions/python.instructions.md": "---\napplyTo: '*.py'\n---\n## Python\nRule",
+            ".github/copilot-instructions.md": "General",
+        }
+    )
+    response.raise_for_status = Mock()
+    mock_get.return_value = response
 
-        # 2. Download from external repo
-        # We use iloveitaly/python-package-prompts as requested
-        print("\nDownloading from iloveitaly/python-package-prompts...")
-        download_result = runner.invoke(
-            app,
-            [
-                "download",
-                "--repo",
-                "iloveitaly/python-package-prompts",
-                "--target",
-                str(temp_path),
-            ],
-        )
+    download_result = runner.invoke(
+        app,
+        [
+            "download",
+            "--repo",
+            "iloveitaly/python-package-prompts",
+            "--target",
+            str(tmp_path),
+        ],
+    )
+    assert download_result.exit_code == 0
+    assert (tmp_path / ".cursor/rules/python.mdc").exists()
+    assert (github_dir / "instructions/python.instructions.md").exists()
 
-        if download_result.exit_code != 0:
-            print("Download failed:", download_result.stdout)
-            # If download fails (e.g. network issue), we might want to skip or fail gracefully
-            # But for this test we expect it to work or we want to know.
-            assert download_result.exit_code == 0
+    delete_result = runner.invoke(
+        app, ["delete", "--everything", "--target", str(tmp_path), "--yes"]
+    )
+    assert delete_result.exit_code == 0
 
-        # Verify that something was actually downloaded (to make sure the test is meaningful)
-        # We expect some files like .cursor/rules/ to appear if the repo has them.
-        # Based on the user's prompt, we assume this repo has relevant files.
-        # Let's check for a few potential downloaded paths.
-        downloaded_files = list(temp_path.rglob("*"))
-        print(f"Files after download: {len(downloaded_files)}")
-
-        # 3. Run delete --everything
-        print("Running delete --everything...")
-        delete_result = runner.invoke(
-            app, ["delete", "--everything", "--target", str(temp_path), "--yes"]
-        )
-
-        assert delete_result.exit_code == 0
-
-        # 4. Verify Assertions
-
-        # User files MUST exist
-        assert dependabot_file.exists(), ".github/dependabot.yml should not be deleted"
-        assert workflow_file.exists(), ".github/workflows/ci.yml should not be deleted"
-        assert workflows_dir.exists(), (
-            ".github/workflows directory should not be deleted"
-        )
-        assert github_dir.exists(), ".github directory should not be deleted"
-
-        # Downloaded directories should be gone (if they were downloaded)
-        # We specifically target directories defined in INSTRUCTION_TYPES
-        # e.g., .github/instructions, .cursor/rules
-
-        instructions_dir = github_dir / "instructions"
-        cursor_rules_dir = temp_path / ".cursor" / "rules"
-
-        assert not instructions_dir.exists(), ".github/instructions should be deleted"
-        assert not cursor_rules_dir.exists(), ".cursor/rules should be deleted"
+    assert dependabot_file.exists()
+    assert workflow_file.exists()
+    assert workflows_dir.exists()
+    assert github_dir.exists()
+    assert not (github_dir / "instructions").exists()
+    assert not (tmp_path / ".cursor/rules").exists()

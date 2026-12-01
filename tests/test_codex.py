@@ -1,31 +1,24 @@
-"""Tests for Codex CLI agent integration."""
+"""Tests for Codex CLI client integration."""
 
-import os
-import tempfile
 from pathlib import Path
 
 from typer.testing import CliRunner
 
 from llm_ide_rules import app
-from llm_ide_rules.agents.codex import CodexAgent
+from llm_ide_rules.clients import get_client
 from llm_ide_rules.constants import ensure_agents_adapter
 
 
-def test_codex_does_not_write_rules_dir():
-    agent = CodexAgent()
+def test_codex_does_not_manage_rules_dir():
+    client = get_client("codex")
 
-    assert agent.rules_dir is None
+    assert client.managed_dirs == ()
 
 
-def test_explode_codex_writes_agents_md_not_rules():
+def test_explode_codex_writes_agents_md_not_rules(tmp_path: Path):
     runner = CliRunner()
-
-    with tempfile.TemporaryDirectory() as temp_dir:
-        original_cwd = os.getcwd()
-        os.chdir(temp_dir)
-        try:
-            Path("instructions.md").write_text(
-                """# Sample Instructions
+    (tmp_path / "instructions.md").write_text(
+        """# Sample Instructions
 
 These are general Codex rules.
 
@@ -35,28 +28,24 @@ globs: *.py
 Description: Python rule description
 
 Here are Python rules for development.
-"""
-            )
+""",
+        encoding="utf-8",
+    )
 
-            result = runner.invoke(app, ["explode", "codex"])
+    result = runner.invoke(app, ["explode", "codex", "--target", str(tmp_path)])
 
-            assert result.exit_code == 0
-            assert Path("AGENTS.md").exists()
-            assert "These are general Codex rules." in Path("AGENTS.md").read_text()
-            assert "## Python" in Path("AGENTS.md").read_text()
-            assert not Path(".agents/rules").exists()
-        finally:
-            os.chdir(original_cwd)
+    assert result.exit_code == 0
+    agents_md = tmp_path / "AGENTS.md"
+    assert agents_md.exists()
+    content = agents_md.read_text(encoding="utf-8")
+    assert "These are general Codex rules." in content
+    assert "## Python" in content
+    assert not (tmp_path / ".agents/rules").exists()
 
 
-def test_roundtrip_codex_instructions():
+def test_roundtrip_codex_instructions(tmp_path: Path):
     runner = CliRunner()
-
-    with tempfile.TemporaryDirectory() as temp_dir:
-        original_cwd = os.getcwd()
-        os.chdir(temp_dir)
-        try:
-            original_content = """# Sample Instructions
+    original_content = """# Sample Instructions
 
 These are general Codex rules.
 
@@ -69,43 +58,34 @@ Here are Python rules for development.
 
 Use Python 3.13 and prefer Pathlib.
 """
-            Path("instructions.md").write_text(original_content)
+    (tmp_path / "instructions.md").write_text(original_content, encoding="utf-8")
 
-            explode_result = runner.invoke(app, ["explode", "codex"])
-            assert explode_result.exit_code == 0
-            assert Path("AGENTS.md").exists()
-            assert not Path(".agents/rules").exists()
+    explode_result = runner.invoke(app, ["explode", "codex", "--target", str(tmp_path)])
+    assert explode_result.exit_code == 0
+    assert (tmp_path / "AGENTS.md").exists()
+    assert not (tmp_path / ".agents/rules").exists()
 
-            implode_result = runner.invoke(app, ["implode", "codex"])
-            assert implode_result.exit_code == 0
+    implode_result = runner.invoke(app, ["implode", "codex", "--target", str(tmp_path)])
+    assert implode_result.exit_code == 0
 
-            roundtrip_content = Path("instructions.md").read_text()
-            assert "These are general Codex rules." in roundtrip_content
-            assert "## Python" in roundtrip_content
-            assert "Here are Python rules for development." in roundtrip_content
-        finally:
-            os.chdir(original_cwd)
+    roundtrip_content = (tmp_path / "instructions.md").read_text(encoding="utf-8")
+    assert "These are general Codex rules." in roundtrip_content
+    assert "## Python" in roundtrip_content
+    assert "Here are Python rules for development." in roundtrip_content
 
 
-def test_explode_codex_runtime_when_disk_empty(monkeypatch):
+def test_explode_codex_runtime_when_disk_empty(tmp_path: Path, monkeypatch):
     runner = CliRunner()
     monkeypatch.setenv("CODEX_THREAD_ID", "thread-1")
+    (tmp_path / "instructions.md").write_text("## Python\n\nPython rules\n")
 
-    with tempfile.TemporaryDirectory() as temp_dir:
-        original_cwd = os.getcwd()
-        os.chdir(temp_dir)
-        try:
-            Path("instructions.md").write_text("## Python\n\nPython rules\n")
+    result = runner.invoke(app, ["explode", "--target", str(tmp_path)])
 
-            result = runner.invoke(app, ["explode"])
-
-            assert result.exit_code == 0
-            assert "Detected runtime environment: codex" in result.stdout
-            assert Path("AGENTS.md").exists()
-            assert not Path(".agents/rules").exists()
-            assert not Path(".cursor").exists()
-        finally:
-            os.chdir(original_cwd)
+    assert result.exit_code == 0
+    assert "Detected runtime environment: codex" in result.stdout
+    assert (tmp_path / "AGENTS.md").exists()
+    assert not (tmp_path / ".agents/rules").exists()
+    assert not (tmp_path / ".cursor").exists()
 
 
 def test_ensure_agents_adapter_appends_for_codex():

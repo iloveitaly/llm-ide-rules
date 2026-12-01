@@ -15,16 +15,7 @@ from llm_ide_rules.commands.download import download_main
 from llm_ide_rules.commands.explode import explode_main
 from llm_ide_rules.commands.exploded import exploded_main
 from llm_ide_rules.commands.ignores import ignores_main
-from llm_ide_rules.commands.implode import (
-    agents,
-    antigravity,
-    claude,
-    codex,
-    cursor,
-    github,
-    grok,
-    opencode,
-)
+from llm_ide_rules.commands.implode import implode_main
 from llm_ide_rules.version import __version__
 
 
@@ -37,7 +28,7 @@ def version_callback(value: bool):
 
 
 app = typer.Typer(
-    name="llm_ide_rules",
+    name="llm-ide-rules",
     help="CLI tool for managing LLM IDE prompts and rules",
     no_args_is_help=True,
 )
@@ -45,6 +36,7 @@ app = typer.Typer(
 
 @app.callback()
 def main_callback(
+    ctx: typer.Context,
     verbose: Annotated[
         bool,
         typer.Option(
@@ -64,15 +56,27 @@ def main_callback(
     "global CLI options"
 
     if verbose:
-        os.environ["LOG_LEVEL"] = "DEBUG"
         import structlog_config
 
+        previous_level = os.environ.get("LOG_LEVEL")
+        os.environ["LOG_LEVEL"] = "DEBUG"
         structlog_config.configure_logger()
 
+        def restore_log_level() -> None:
+            if previous_level is None:
+                os.environ.pop("LOG_LEVEL", None)
+            else:
+                os.environ["LOG_LEVEL"] = previous_level
+            structlog_config.configure_logger()
 
-# add commands directly
+        ctx.call_on_close(restore_log_level)
+
+
 app.command("explode", help="Convert instruction file to separate rule files")(
     explode_main
+)
+app.command("implode", help="Bundle rule files into a single instruction file")(
+    implode_main
 )
 app.command("exploded", help="List clients that were exploded")(exploded_main)
 app.command("ignores", help="Generate list of files to ignore based on instructions")(
@@ -83,27 +87,6 @@ app.command("download", help="Download LLM instruction files from GitHub reposit
 )
 app.command("delete", help="Remove downloaded LLM instruction files")(delete_main)
 app.command("config", help="Configure agents to use AGENTS.md")(config_main)
-
-# create implode sub-typer
-implode_app = typer.Typer(help="Bundle rule files into a single instruction file")
-implode_app.command("cursor", help="Bundle Cursor rules into a single file")(cursor)
-implode_app.command(
-    "github", help="Bundle GitHub/Copilot instructions into a single file"
-)(github)
-implode_app.command("claude", help="Bundle Claude Code rules into a single file")(
-    claude
-)
-implode_app.command(
-    "antigravity",
-    help="Bundle Antigravity AGENTS.md into a single file",
-)(antigravity)
-implode_app.command("grok", help="Bundle Grok (.agents) rules into a single file")(grok)
-implode_app.command("opencode", help="Bundle OpenCode AGENTS.md into a single file")(
-    opencode
-)
-implode_app.command("codex", help="Bundle Codex AGENTS.md into a single file")(codex)
-implode_app.command("agents", help="Bundle AGENTS.md files into a single file")(agents)
-app.add_typer(implode_app, name="implode")
 
 
 def main():

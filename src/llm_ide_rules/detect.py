@@ -5,7 +5,7 @@ Default explode/download target resolution:
 1. Explicit CLI selection
 2. Agents already exploded on disk
 3. Certain runtime environment
-4. Fallback (all explode agents, or download DEFAULT_TYPES)
+4. Fallback (all explode agents)
 
 Runtime detectors use vendor-injected env vars, not on-disk rule folders.
 They only apply when the target has no exploded agents.
@@ -15,7 +15,7 @@ import os
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
-from llm_ide_rules.agents import get_all_agents
+from llm_ide_rules.clients import CLIENTS
 from llm_ide_rules.constants import EXPLODE_AGENTS
 from llm_ide_rules.log import log
 
@@ -38,12 +38,55 @@ CLAUDE_REMOTE_ENTRYPOINTS = frozenset(
     }
 )
 
+CURSOR_ENV_VARS = (
+    "CURSOR_AGENT",
+    "CURSOR_AGENT_SOCKET",
+    "CURSOR_CONVERSATION_ID",
+    "CURSOR_AGENT_WORKER_ID",
+    "CURSOR_WORKER_POOL_NAME",
+    "CURSOR_AGENT_CLI_LOCAL_MODE",
+)
+
+CLAUDE_ENV_VARS = (
+    "CLAUDECODE",
+    "CLAUDE_CODE_REMOTE_SESSION_ID",
+    "CLAUDE_CODE_ENVIRONMENT_KIND",
+    "CLAUDE_CODE_ENTRYPOINT",
+)
+
+GITHUB_ENV_VARS = (
+    "GITHUB_ACTIONS",
+    "GITHUB_ACTOR",
+    "GITHUB_WORKFLOW_REF",
+    "COPILOT_AGENT_SESSION_ID",
+)
+
 OPENCODE_ENV_VARS = (
     "OPENCODE",
     "OPENCODE_BIN_PATH",
     "OPENCODE_SERVER",
     "OPENCODE_APP_INFO",
     "OPENCODE_MODES",
+)
+
+ANTIGRAVITY_ENV_VARS = (
+    "ANTIGRAVITY_AGENT",
+    "ANTIGRAVITY_PROJECT_ID",
+)
+
+CODEX_ENV_VARS = (
+    "CODEX_SANDBOX",
+    "CODEX_CI",
+    "CODEX_THREAD_ID",
+)
+
+ALL_RUNTIME_ENV_VARS: tuple[str, ...] = (
+    *CURSOR_ENV_VARS,
+    *CLAUDE_ENV_VARS,
+    *GITHUB_ENV_VARS,
+    *OPENCODE_ENV_VARS,
+    *ANTIGRAVITY_ENV_VARS,
+    *CODEX_ENV_VARS,
 )
 
 Env = Mapping[str, str]
@@ -75,6 +118,7 @@ def is_cursor_cloud(environ: Env | None = None) -> bool:
     Managed cloud VMs instead inject a `bc-` conversation id, worker-pool vars,
     and/or `CURSOR_AGENT_SOCKET=/run/cursor/api.sock`.
     """
+
     env = _env(environ)
 
     # local cli marker is a hard veto so we never treat a laptop session as cloud
@@ -98,6 +142,7 @@ def is_claude_code_cloud(environ: Env | None = None) -> bool:
     Local CLI/IDE runs use `CLAUDECODE=1` and entrypoints like `cli`. Those are
     not enough on their own.
     """
+
     env = _env(environ)
     kind = env.get("CLAUDE_CODE_ENVIRONMENT_KIND", "").strip().lower()
     if kind in CLAUDE_CLOUD_ENV_KINDS:
@@ -116,6 +161,7 @@ def is_github_copilot_agent(environ: Env | None = None) -> bool:
     Regular GitHub Actions is not enough; the workflow must be the Copilot
     agent, or `COPILOT_AGENT_SESSION_ID` must be set.
     """
+
     env = _env(environ)
     if _has_value(env.get("COPILOT_AGENT_SESSION_ID")):
         return True
@@ -142,14 +188,14 @@ def is_opencode(environ: Env | None = None) -> bool:
 def is_antigravity(environ: Env | None = None) -> bool:
     "return true when this process was spawned by Antigravity"
 
-    return _any_set(_env(environ), ("ANTIGRAVITY_AGENT", "ANTIGRAVITY_PROJECT_ID"))
+    return _any_set(_env(environ), ANTIGRAVITY_ENV_VARS)
 
 
 def is_codex(environ: Env | None = None) -> bool:
     "return true when this process was spawned by Codex"
 
     # codex_home is the user config dir (~/.codex), not a runtime signal
-    return _any_set(_env(environ), ("CODEX_SANDBOX", "CODEX_CI", "CODEX_THREAD_ID"))
+    return _any_set(_env(environ), CODEX_ENV_VARS)
 
 
 RUNTIME_DETECTORS: list[tuple[str, Callable[[Env | None], bool]]] = [
@@ -175,14 +221,12 @@ def detect_runtime_agent(environ: Env | None = None) -> str | None:
 def detect_active_agents(target_dir: Path) -> list[str]:
     "detect agents in use in the target directory"
 
-    detected = []
     explode_agent_names = set(EXPLODE_AGENTS)
-
-    for agent in get_all_agents():
-        if agent.name in explode_agent_names and agent.detect(target_dir):
-            detected.append(agent.name)
-
-    return detected
+    return [
+        client.name
+        for client in CLIENTS.values()
+        if client.name in explode_agent_names and client.detect(target_dir)
+    ]
 
 
 def resolve_target_agents(
@@ -197,6 +241,7 @@ def resolve_target_agents(
         `(agent_names, source)` where source is `explicit`, `runtime`, `disk`,
         or `fallback`.
     """
+
     if fallback is None:
         fallback = list(EXPLODE_AGENTS)
 

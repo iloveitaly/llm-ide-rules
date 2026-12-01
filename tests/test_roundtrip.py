@@ -1,12 +1,15 @@
-"""Test round-trip functionality: explode → implode produces equivalent content."""
+"""Test round-trip functionality: explode -> implode produces equivalent content."""
 
-import os
-import tempfile
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from llm_ide_rules import app
+from llm_ide_rules.constants import EXPLODE_AGENTS
+from llm_ide_rules.markdown_parser import parse_instruction_doc, parse_source_document
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def normalize_whitespace(text: str) -> str:
@@ -20,14 +23,13 @@ def normalize_whitespace(text: str) -> str:
 
 def extract_sections(text: str) -> dict[str, str]:
     """Extract sections from markdown text for easier comparison."""
-    # Strip the cloned instructions marker if present
     marker = "<!-- END CLONED INSTRUCTIONS -->"
     if marker in text:
         text = text.split(marker, 1)[0]
 
-    sections = {}
-    current_section = None
-    current_content = []
+    sections: dict[str, str] = {}
+    current_section: str | None = None
+    current_content: list[str] = []
 
     for line in text.split("\n"):
         if line.startswith("## "):
@@ -44,14 +46,11 @@ def extract_sections(text: str) -> dict[str, str]:
     return sections
 
 
-def test_roundtrip_cursor_instructions():
-    """Test explode → implode cursor produces equivalent instructions.md."""
+def test_roundtrip_cursor_instructions(tmp_path: Path):
+    """Test explode -> implode cursor produces equivalent instructions.md."""
     runner = CliRunner()
 
-    with tempfile.TemporaryDirectory() as temp_dir:
-        os.chdir(temp_dir)
-
-        original_content = """# Sample Instructions
+    original_content = """# Sample Instructions
 
 ## Python
 
@@ -71,40 +70,38 @@ Here are TypeScript rules.
 
 Use strict mode.
 """
+    (tmp_path / "instructions.md").write_text(original_content, encoding="utf-8")
 
-        Path("instructions.md").write_text(original_content)
+    explode_result = runner.invoke(
+        app, ["explode", "cursor", "--target", str(tmp_path)]
+    )
+    assert explode_result.exit_code == 0
 
-        explode_result = runner.invoke(app, ["explode", "cursor"])
-        assert explode_result.exit_code == 0
+    assert (tmp_path / ".cursor/rules/python.mdc").exists()
+    assert (tmp_path / ".cursor/rules/react.mdc").exists()
+    assert (tmp_path / ".cursor/rules/typescript.mdc").exists()
 
-        assert Path(".cursor/rules/python.mdc").exists()
-        assert Path(".cursor/rules/react.mdc").exists()
-        assert Path(".cursor/rules/typescript.mdc").exists()
+    implode_result = runner.invoke(
+        app, ["implode", "cursor", "-o", "roundtrip.md", "-t", str(tmp_path)]
+    )
+    assert implode_result.exit_code == 0
 
-        implode_result = runner.invoke(app, ["implode", "cursor", "roundtrip.md"])
-        assert implode_result.exit_code == 0
+    roundtrip_content = (tmp_path / "roundtrip.md").read_text(encoding="utf-8")
+    original_sections = extract_sections(original_content)
+    roundtrip_sections = extract_sections(roundtrip_content)
 
-        roundtrip_content = Path("roundtrip.md").read_text()
-
-        original_sections = extract_sections(original_content)
-        roundtrip_sections = extract_sections(roundtrip_content)
-
-        assert set(original_sections.keys()) == set(roundtrip_sections.keys())
-
-        for section_name in original_sections:
-            assert normalize_whitespace(
-                original_sections[section_name]
-            ) == normalize_whitespace(roundtrip_sections[section_name])
+    assert set(original_sections.keys()) == set(roundtrip_sections.keys())
+    for section_name in original_sections:
+        assert normalize_whitespace(
+            original_sections[section_name]
+        ) == normalize_whitespace(roundtrip_sections[section_name])
 
 
-def test_roundtrip_github_instructions():
-    """Test explode → implode github produces equivalent instructions.md."""
+def test_roundtrip_github_instructions(tmp_path: Path):
+    """Test explode -> implode github produces equivalent instructions.md."""
     runner = CliRunner()
 
-    with tempfile.TemporaryDirectory() as temp_dir:
-        os.chdir(temp_dir)
-
-        original_content = """# Sample Instructions
+    original_content = """# Sample Instructions
 
 ## Python
 
@@ -118,84 +115,77 @@ Here are React instructions for frontend development.
 
 Use JSX syntax.
 """
+    (tmp_path / "instructions.md").write_text(original_content, encoding="utf-8")
 
-        Path("instructions.md").write_text(original_content)
+    explode_result = runner.invoke(
+        app, ["explode", "github", "--target", str(tmp_path)]
+    )
+    assert explode_result.exit_code == 0
+    assert (tmp_path / ".github/instructions/python.instructions.md").exists()
+    assert (tmp_path / ".github/instructions/react.instructions.md").exists()
 
-        explode_result = runner.invoke(app, ["explode", "github"])
-        assert explode_result.exit_code == 0
+    implode_result = runner.invoke(
+        app, ["implode", "github", "-o", "roundtrip.md", "-t", str(tmp_path)]
+    )
+    assert implode_result.exit_code == 0
 
-        assert Path(".github/instructions/python.instructions.md").exists()
-        assert Path(".github/instructions/react.instructions.md").exists()
+    roundtrip_content = (tmp_path / "roundtrip.md").read_text(encoding="utf-8")
+    original_sections = extract_sections(original_content)
+    roundtrip_sections = extract_sections(roundtrip_content)
 
-        implode_result = runner.invoke(app, ["implode", "github", "roundtrip.md"])
-        assert implode_result.exit_code == 0
-
-        roundtrip_content = Path("roundtrip.md").read_text()
-
-        original_sections = extract_sections(original_content)
-        roundtrip_sections = extract_sections(roundtrip_content)
-
-        assert set(original_sections.keys()) == set(roundtrip_sections.keys())
-
-        for section_name in original_sections:
-            assert normalize_whitespace(
-                original_sections[section_name]
-            ) == normalize_whitespace(roundtrip_sections[section_name])
+    assert set(original_sections.keys()) == set(roundtrip_sections.keys())
+    for section_name in original_sections:
+        assert normalize_whitespace(
+            original_sections[section_name]
+        ) == normalize_whitespace(roundtrip_sections[section_name])
 
 
-def test_roundtrip_preserves_section_order():
-    """Test that round-trip reorders sections based on section_globs."""
+def test_roundtrip_preserves_section_order(tmp_path: Path):
+    """Test that round-trip preserves instructions.md section order."""
     runner = CliRunner()
 
-    with tempfile.TemporaryDirectory() as temp_dir:
-        os.chdir(temp_dir)
-
-        original_content = """# Sample Instructions
+    original_content = """# Sample Instructions
 
 ## Python
 
 Python rules.
 
-## TypeScript
-
-TypeScript rules.
-
 ## React
 
 React rules.
+
+## TypeScript
+
+TypeScript rules.
 """
+    (tmp_path / "instructions.md").write_text(original_content, encoding="utf-8")
 
-        Path("instructions.md").write_text(original_content)
+    explode_result = runner.invoke(
+        app, ["explode", "cursor", "--target", str(tmp_path)]
+    )
+    assert explode_result.exit_code == 0
 
-        explode_result = runner.invoke(app, ["explode", "cursor"])
-        assert explode_result.exit_code == 0
+    implode_result = runner.invoke(
+        app, ["implode", "cursor", "--target", str(tmp_path)]
+    )
+    assert implode_result.exit_code == 0
 
-        implode_result = runner.invoke(app, ["implode", "cursor", "roundtrip.md"])
-        assert implode_result.exit_code == 0
+    roundtrip_content = (tmp_path / "instructions.md").read_text(encoding="utf-8")
+    python_pos = roundtrip_content.find("## Python")
+    react_pos = roundtrip_content.find("## React")
+    typescript_pos = roundtrip_content.find("## TypeScript")
 
-        roundtrip_content = Path("roundtrip.md").read_text()
-
-        python_pos = roundtrip_content.find("## Python")
-        typescript_pos = roundtrip_content.find("## TypeScript")
-        react_pos = roundtrip_content.find("## React")
-
-        # All sections should be present
-        assert python_pos != -1
-        assert typescript_pos != -1
-        assert react_pos != -1
-
-        # React comes before TypeScript in section_globs
-        assert react_pos < typescript_pos
+    assert python_pos != -1
+    assert react_pos != -1
+    assert typescript_pos != -1
+    assert python_pos < react_pos < typescript_pos
 
 
-def test_roundtrip_with_unmapped_sections():
-    """Test round-trip with sections not in section_globs (always-apply rules)."""
+def test_roundtrip_with_unmapped_sections(tmp_path: Path):
+    """Test round-trip with sections without globs (always-apply rules)."""
     runner = CliRunner()
 
-    with tempfile.TemporaryDirectory() as temp_dir:
-        os.chdir(temp_dir)
-
-        original_content = """# Sample Instructions
+    original_content = """# Sample Instructions
 
 ## Python
 
@@ -207,39 +197,37 @@ This section is not in sections.json.
 
 It should be treated as always-apply.
 """
+    (tmp_path / "instructions.md").write_text(original_content, encoding="utf-8")
 
-        Path("instructions.md").write_text(original_content)
+    explode_result = runner.invoke(
+        app, ["explode", "cursor", "--target", str(tmp_path)]
+    )
+    assert explode_result.exit_code == 0
 
-        explode_result = runner.invoke(app, ["explode", "cursor"])
-        assert explode_result.exit_code == 0
+    rule_file = tmp_path / ".cursor/rules/custom-unmapped-section.mdc"
+    assert rule_file.exists()
+    assert "alwaysApply: true" in rule_file.read_text(encoding="utf-8")
 
-        assert Path(".cursor/rules/custom-unmapped-section.mdc").exists()
+    implode_result = runner.invoke(
+        app, ["implode", "cursor", "-o", "roundtrip.md", "-t", str(tmp_path)]
+    )
+    assert implode_result.exit_code == 0
 
-        cursor_content = Path(".cursor/rules/custom-unmapped-section.mdc").read_text()
-        assert "alwaysApply: true" in cursor_content
+    roundtrip_content = (tmp_path / "roundtrip.md").read_text(encoding="utf-8")
+    orig_sections = extract_sections(original_content)
+    roundtrip_sections = extract_sections(roundtrip_content)
 
-        implode_result = runner.invoke(app, ["implode", "cursor", "roundtrip.md"])
-        assert implode_result.exit_code == 0
-
-        roundtrip_content = Path("roundtrip.md").read_text()
-
-        orig_sections = extract_sections(original_content)
-        roundtrip_sections = extract_sections(roundtrip_content)
-
-        assert "Custom Unmapped Section" in roundtrip_sections
-        assert normalize_whitespace(
-            orig_sections["Custom Unmapped Section"]
-        ) == normalize_whitespace(roundtrip_sections["Custom Unmapped Section"])
+    assert "Custom Unmapped Section" in roundtrip_sections
+    assert normalize_whitespace(
+        orig_sections["Custom Unmapped Section"]
+    ) == normalize_whitespace(roundtrip_sections["Custom Unmapped Section"])
 
 
-def test_roundtrip_preserves_multiline_content():
+def test_roundtrip_preserves_multiline_content(tmp_path: Path):
     """Test that round-trip preserves multi-line and formatted content."""
     runner = CliRunner()
 
-    with tempfile.TemporaryDirectory() as temp_dir:
-        os.chdir(temp_dir)
-
-        original_content = """# Sample Instructions
+    original_content = """# Sample Instructions
 
 ## Python
 
@@ -258,32 +246,31 @@ def hello(name: str) -> str:
 
 That's all.
 """
+    (tmp_path / "instructions.md").write_text(original_content, encoding="utf-8")
 
-        Path("instructions.md").write_text(original_content)
+    explode_result = runner.invoke(
+        app, ["explode", "cursor", "--target", str(tmp_path)]
+    )
+    assert explode_result.exit_code == 0
 
-        explode_result = runner.invoke(app, ["explode", "cursor"])
-        assert explode_result.exit_code == 0
+    implode_result = runner.invoke(
+        app, ["implode", "cursor", "-o", "roundtrip.md", "-t", str(tmp_path)]
+    )
+    assert implode_result.exit_code == 0
 
-        implode_result = runner.invoke(app, ["implode", "cursor", "roundtrip.md"])
-        assert implode_result.exit_code == 0
+    roundtrip_content = (tmp_path / "roundtrip.md").read_text(encoding="utf-8")
+    roundtrip_sections = extract_sections(roundtrip_content)
 
-        roundtrip_content = Path("roundtrip.md").read_text()
-
-        roundtrip_sections = extract_sections(roundtrip_content)
-
-        assert "```python" in roundtrip_sections["Python"]
-        assert "def hello(name: str)" in roundtrip_sections["Python"]
-        assert "1. Use type hints" in roundtrip_sections["Python"]
+    assert "```python" in roundtrip_sections["Python"]
+    assert "def hello(name: str)" in roundtrip_sections["Python"]
+    assert "1. Use type hints" in roundtrip_sections["Python"]
 
 
-def test_roundtrip_claude_preserves_globs():
+def test_roundtrip_claude_preserves_globs(tmp_path: Path):
     """Test explode -> implode claude preserves scoped rule globs."""
     runner = CliRunner()
 
-    with tempfile.TemporaryDirectory() as temp_dir:
-        os.chdir(temp_dir)
-
-        original_content = """# Sample Instructions
+    original_content = """# Sample Instructions
 
 ## TypeScript
 globs: web/**/*.ts
@@ -294,48 +281,113 @@ Here are TypeScript rules.
 
 Here are Python rules.
 """
-        Path("instructions.md").write_text(original_content)
+    (tmp_path / "instructions.md").write_text(original_content, encoding="utf-8")
 
-        explode_result = runner.invoke(app, ["explode", "claude"])
-        assert explode_result.exit_code == 0
+    explode_result = runner.invoke(
+        app, ["explode", "claude", "--target", str(tmp_path)]
+    )
+    assert explode_result.exit_code == 0
+    assert (tmp_path / ".claude/rules/typescript.md").exists()
 
-        assert Path(".claude/rules/typescript.md").exists()
+    implode_result = runner.invoke(
+        app, ["implode", "claude", "-o", "roundtrip.md", "-t", str(tmp_path)]
+    )
+    assert implode_result.exit_code == 0
 
-        implode_result = runner.invoke(app, ["implode", "claude", "roundtrip.md"])
-        assert implode_result.exit_code == 0
+    roundtrip_content = (tmp_path / "roundtrip.md").read_text(encoding="utf-8")
+    roundtrip_sections = extract_sections(roundtrip_content)
 
-        roundtrip_content = Path("roundtrip.md").read_text()
-        roundtrip_sections = extract_sections(roundtrip_content)
-
-        assert "globs: web/**/*.ts" in roundtrip_sections["TypeScript"]
-        assert "Here are TypeScript rules." in roundtrip_sections["TypeScript"]
-        assert "Here are Python rules." in roundtrip_sections["Python"]
+    assert "globs: web/**/*.ts" in roundtrip_sections["TypeScript"]
+    assert "Here are TypeScript rules." in roundtrip_sections["TypeScript"]
+    assert "Here are Python rules." in roundtrip_sections["Python"]
 
 
-def test_roundtrip_opencode_instructions():
-    """Test explode → implode opencode produces equivalent instructions via AGENTS.md."""
+@pytest.mark.parametrize("agent", EXPLODE_AGENTS)
+def test_roundtrip_full_repo_instructions_matrix(tmp_path: Path, agent: str):
+    """Every supported client round-trips the repository's real instructions.md."""
     runner = CliRunner()
+    real_instructions = (REPO_ROOT / "instructions.md").read_text(encoding="utf-8")
+    (tmp_path / "instructions.md").write_text(real_instructions, encoding="utf-8")
 
-    with tempfile.TemporaryDirectory() as temp_dir:
-        os.chdir(temp_dir)
+    # Create directories referenced by glob prefixes for AGENTS.md splitting
+    for subdir in ("migrations/versions", "app/routes", "tests", "web/app/routes"):
+        (tmp_path / subdir).mkdir(parents=True, exist_ok=True)
 
-        original_content = """# Sample Instructions
+    explode_result = runner.invoke(app, ["explode", agent, "--target", str(tmp_path)])
+    assert explode_result.exit_code == 0
 
-## Python
+    implode_result = runner.invoke(
+        app,
+        ["implode", agent, "-o", "instructions.md", "--target", str(tmp_path)],
+    )
+    assert implode_result.exit_code == 0
 
-Python rules.
+    original_doc = parse_instruction_doc(real_instructions)
+    roundtrip_doc = parse_instruction_doc(
+        (tmp_path / "instructions.md").read_text(encoding="utf-8")
+    )
+
+    assert roundtrip_doc.preamble == original_doc.preamble
+    assert [s.title for s in roundtrip_doc.sections] == [
+        s.title for s in original_doc.sections
+    ]
+    for orig_sec, rt_sec in zip(
+        original_doc.sections, roundtrip_doc.sections, strict=True
+    ):
+        assert rt_sec.body == orig_sec.body
+        if agent in {"cursor", "claude", "github", "grok"}:
+            assert rt_sec.globs == orig_sec.globs
+
+
+@pytest.mark.parametrize("agent", ["cursor", "claude", "github", "grok"])
+def test_roundtrip_adversarial_inputs(tmp_path: Path, agent: str):
+    """Preserve acronyms, slashes, dots, special descriptions, fences, and HRs."""
+    runner = CliRunner()
+    adversarial = """---
+
+Rule body starting with a horizontal rule.
+
+---
+
+## FastAPI & CI/CD
+
+globs: **/*.ts, **/*.tsx
+Description: API: don't break *rules*
+
+Paragraph one.
+
+```python
+def sample():
+    x = \"\"\"
+
+
+    ## Inside Code Fence
+    \"\"\"
+```
+
+## Node.js
+
+Body for dotted section.
 """
-        Path("instructions.md").write_text(original_content)
+    (tmp_path / "instructions.md").write_text(adversarial, encoding="utf-8")
 
-        explode_result = runner.invoke(app, ["explode", "opencode"])
-        assert explode_result.exit_code == 0
+    explode_result = runner.invoke(app, ["explode", agent, "--target", str(tmp_path)])
+    assert explode_result.exit_code == 0
 
-        assert Path("AGENTS.md").exists()
-        assert not Path(".opencode").exists()
+    implode_result = runner.invoke(
+        app, ["implode", agent, "-o", "roundtrip.md", "--target", str(tmp_path)]
+    )
+    assert implode_result.exit_code == 0
 
-        implode_result = runner.invoke(app, ["implode", "opencode", "roundtrip.md"])
-        assert implode_result.exit_code == 0
+    roundtrip = (tmp_path / "roundtrip.md").read_text(encoding="utf-8")
+    orig_doc = parse_instruction_doc(adversarial)
+    rt_doc = parse_source_document(roundtrip).upstream
 
-        roundtrip_content = Path("roundtrip.md").read_text()
-        assert "## Python" in roundtrip_content
-        assert "Python rules." in roundtrip_content
+    assert rt_doc.preamble == orig_doc.preamble
+    assert [s.title for s in rt_doc.sections] == ["FastAPI & CI/CD", "Node.js"]
+    assert rt_doc.sections[0].globs == ("**/*.ts", "**/*.tsx")
+    assert "## Inside Code Fence" in rt_doc.sections[0].body
+    assert "\n\n\n    ## Inside Code Fence" in rt_doc.sections[0].body
+    assert rt_doc.sections[1].body == "Body for dotted section."
+    if agent == "grok":
+        assert rt_doc.sections[0].description == "API: don't break *rules*"

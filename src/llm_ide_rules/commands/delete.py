@@ -6,89 +6,34 @@ from typing import Annotated
 
 import typer
 
-from llm_ide_rules.commands.download import DEFAULT_TYPES, INSTRUCTION_TYPES
+from llm_ide_rules.clients import CLIENTS, plan_explode
 from llm_ide_rules.constants import (
+    EXPLODE_AGENTS,
     ensure_agents_adapter,
-    header_to_filename,
     parse_client_names,
 )
 from llm_ide_rules.log import log
-from llm_ide_rules.markdown_parser import parse_sections
+from llm_ide_rules.markdown_parser import parse_source_document
+from llm_ide_rules.utils import find_recursive_files
 
 
 def get_generated_files(target_dir: Path) -> set[Path]:
-    "identify files that would be generated from local instruction files"
+    "identify files that would be generated from local instructions.md"
 
-    generated = set()
-
-    # check instructions.md
     instructions_path = target_dir / "instructions.md"
-    if instructions_path.exists():
-        try:
-            general, sections = parse_sections(instructions_path.read_text())
+    if not instructions_path.exists():
+        return set()
 
-            # if general instructions exist, these files are generated
-            if any(line.strip() for line in general):
-                generated.add(target_dir / ".cursor/rules/general.mdc")
-                generated.add(target_dir / ".github/copilot-instructions.md")
-                generated.add(target_dir / ".claude/rules/general.md")
-                generated.add(target_dir / ".agents/rules/general.md")
-                generated.add(target_dir / "AGENTS.md")
+    try:
+        doc = parse_source_document(
+            instructions_path.read_text(encoding="utf-8")
+        ).merged_for_explode()
+        plan = plan_explode(doc, EXPLODE_AGENTS, target_dir)
+    except (OSError, ValueError, TypeError, KeyError) as e:
+        log.warning("failed to parse instructions.md", error=str(e))
+        return set()
 
-            # if any sections exist, AGENTS.md is definitely generated
-            if sections:
-                generated.add(target_dir / "AGENTS.md")
-
-            # section specific files
-            from llm_ide_rules.utils import resolve_target_dir
-
-            for header, section_data in sections.items():
-                filename = header_to_filename(header)
-                generated.add(target_dir / f".cursor/rules/{filename}.mdc")
-                generated.add(
-                    target_dir / f".github/instructions/{filename}.instructions.md"
-                )
-                generated.add(target_dir / f".claude/rules/{filename}.md")
-                generated.add(target_dir / f".agents/rules/{filename}.md")
-
-                # add subdirectory AGENTS.md for sections with ** glob patterns
-                glob_pattern = section_data.glob_pattern
-                section_target_dir = resolve_target_dir(target_dir, glob_pattern)
-
-                if section_target_dir != target_dir:
-                    generated.add(section_target_dir / "AGENTS.md")
-
-        except (OSError, ValueError, TypeError, KeyError) as e:
-            log.warning("failed to parse instructions.md", error=str(e))
-
-    return {p.resolve() for p in generated}
-
-
-IGNORED_DIRS = {"node_modules", ".venv"}
-
-
-def find_recursive_files(target_dir: Path, file_pattern: str) -> list[Path]:
-    "find files matching pattern while ignoring dependency and environment directories"
-
-    if not target_dir.is_dir():
-        return []
-
-    matching_files = []
-    for root, dirs, files in target_dir.walk(top_down=True):
-        # prune ignored directories so walk does not descend into them
-        dirs[:] = [d for d in dirs if d not in IGNORED_DIRS]
-
-        for file_name in files:
-            file_path = root / file_name
-            if not file_path.is_file():
-                continue
-
-            if not file_path.match(file_pattern):
-                continue
-
-            matching_files.append(file_path)
-
-    return matching_files
+    return {(target_dir / artifact.rel_path).resolve() for artifact in plan.artifacts}
 
 
 def find_files_to_delete(
@@ -99,39 +44,30 @@ def find_files_to_delete(
     Returns:
         Tuple of (directories, files) to delete
     """
-    dirs_to_delete = []
-    files_to_delete = []
+
+    dirs_to_delete: list[Path] = []
+    files_to_delete: list[Path] = []
 
     for inst_type in instruction_types:
-        if inst_type not in INSTRUCTION_TYPES:
+        client = CLIENTS.get(inst_type)
+        if client is None:
             log.warning("unknown instruction type", type=inst_type)
             continue
 
-        config = INSTRUCTION_TYPES[inst_type]
-
-        for dir_name in config["directories"]:
+        for dir_name in client.managed_dirs:
             dir_path = target_dir / dir_name
             if dir_path.exists() and dir_path.is_dir():
                 dirs_to_delete.append(dir_path)
 
-        for file_name in config["files"]:
+        for file_name in client.managed_files:
             file_path = target_dir / file_name
             if file_path.exists() and file_path.is_file():
                 files_to_delete.append(file_path)
 
-        for file_name in config.get("generated_files", []):
-            file_path = target_dir / file_name
-            if file_path.exists() and file_path.is_file():
-                files_to_delete.append(file_path)
+        for file_pattern in client.recursive_files:
+            files_to_delete.extend(find_recursive_files(target_dir, file_pattern))
 
-        for file_pattern in config.get("recursive_files", []):
-            matching_files = find_recursive_files(target_dir, file_pattern)
-            files_to_delete.extend(matching_files)
-
-    # deduplicate files to delete while preserving order
-    files_to_delete = list(dict.fromkeys(files_to_delete))
-
-    return dirs_to_delete, files_to_delete
+    return list(dict.fromkeys(dirs_to_delete)), list(dict.fromkeys(files_to_delete))
 
 
 def delete_main(
@@ -160,49 +96,23 @@ def delete_main(
 ):
     """Remove downloaded LLM instruction files.
 
-    This command removes files and directories that were downloaded by the 'download' command
-    or generated by the 'explode' command.
-
     By default, it ONLY deletes files that correspond to your local 'instructions.md'
-    file. This prevents accidental deletion of manually created files.
-    Use --everything to delete all standard instruction files and directories.
-
-    Examples:
-
-    \b
-    # Delete only generated files (safest, default)
-    llm_ide_rules delete
-
-    \b
-    # Delete ALL instruction files (including manual ones)
-    llm_ide_rules delete --everything
-
-    \b
-    # Delete only Cursor and Claude files (but only if generated)
-    llm_ide_rules delete cursor claude
-    llm_ide_rules delete cursor,claude
-
-    \b
-    # Delete without confirmation prompt
-    llm_ide_rules delete --yes
-
-    \b
-    # Delete from a specific directory
-    llm_ide_rules delete --target ./my-project
+    file. Use --everything to delete all standard instruction files and directories.
     """
+
     if not instruction_types:
-        instruction_types = DEFAULT_TYPES
+        resolved_types = list(EXPLODE_AGENTS)
     else:
-        instruction_types = parse_client_names(instruction_types)
+        resolved_types = parse_client_names(instruction_types)
 
-    instruction_types = ensure_agents_adapter(instruction_types)
+    resolved_types = ensure_agents_adapter(resolved_types)
 
-    invalid_types = [t for t in instruction_types if t not in INSTRUCTION_TYPES]
+    invalid_types = [t for t in resolved_types if t not in CLIENTS]
     if invalid_types:
         log.error(
             "invalid instruction types",
             invalid_types=invalid_types,
-            valid_types=list(INSTRUCTION_TYPES.keys()),
+            valid_types=list(CLIENTS.keys()),
         )
         raise typer.Exit(1)
 
@@ -216,37 +126,29 @@ def delete_main(
 
     log.info(
         "finding files to delete",
-        instruction_types=instruction_types,
+        instruction_types=resolved_types,
         target_dir=target_path,
     )
 
-    dirs_to_delete, files_to_delete = find_files_to_delete(
-        instruction_types, target_path
-    )
+    dirs_to_delete, files_to_delete = find_files_to_delete(resolved_types, target_path)
 
-    skipped_files = []
+    skipped_files: list[Path] = []
 
     if not everything:
         log.info("filtering files to delete based on local sources")
         generated_files = get_generated_files(target_path)
 
-        # expand directories to files for granular filtering
-        expanded_files = []
-        for d in dirs_to_delete:
-            expanded_files.extend(find_recursive_files(d, "*"))
+        expanded_files: list[Path] = []
+        for dir_path in dirs_to_delete:
+            expanded_files.extend(find_recursive_files(dir_path, "*"))
 
         all_candidates = files_to_delete + expanded_files
-
-        # filter: keep only files that are in the generated set
-        # compare resolved paths to be safe
-        files_to_delete = [f for f in all_candidates if f.resolve() in generated_files]
-
-        # identify skipped files (candidates that were not in generated set)
-        skipped_files = [
-            f for f in all_candidates if f.resolve() not in generated_files
+        files_to_delete = [
+            path for path in all_candidates if path.resolve() in generated_files
         ]
-
-        # do not delete whole directories in safe mode
+        skipped_files = [
+            path for path in all_candidates if path.resolve() not in generated_files
+        ]
         dirs_to_delete = []
 
     if not dirs_to_delete and not files_to_delete:

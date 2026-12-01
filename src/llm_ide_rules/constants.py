@@ -1,4 +1,6 @@
-"shared constants for explode and implode functionality"
+"shared constants and naming helpers for explode and implode functionality"
+
+import re
 
 VALID_AGENTS = [
     "cursor",
@@ -17,14 +19,32 @@ EXPLODE_AGENTS = [name for name in VALID_AGENTS if name != "all"]
 # standing rules live in AGENTS.md rather than a vendor-specific rules dir
 AGENTS_MD_CLIENTS = frozenset({"opencode", "codex", "antigravity"})
 
-# clients that explode into the shared .agents layout
-DOTAGENTS_LAYOUT_CLIENTS = frozenset({"antigravity", "grok", "codex"})
-
-# share .agents/ with antigravity, so skip them from download/delete defaults
-SHARED_DOTAGENTS_DEFAULT_EXCLUDES = frozenset({"grok", "codex"})
-
 # persistent marker for user custom instructions
 INSTRUCTIONS_MARKER = "<!-- END CLONED INSTRUCTIONS -->"
+
+IGNORED_WALK_DIRS = frozenset(
+    {
+        ".git",
+        ".venv",
+        "node_modules",
+        "__pycache__",
+        ".tox",
+        ".mypy_cache",
+        ".ruff_cache",
+        ".pytest_cache",
+        "tmp",
+    }
+)
+
+_UNSAFE_FILENAME_CHARS_RE = re.compile(
+    r"""
+    (?:                 # match one or more unsafe path/filename characters
+        [/\\]           # forward and back slashes
+        | [:*?"<>|\x00] # shell and filesystem reserved characters
+    )+
+    """,
+    re.VERBOSE,
+)
 
 
 def ensure_agents_adapter(agent_names: list[str]) -> list[str]:
@@ -57,9 +77,10 @@ def parse_client_names(value: str | list[str] | None) -> list[str]:
 
 
 def header_to_filename(header: str) -> str:
-    "convert a section header to a filename"
+    "convert a section header to a sanitized filename stem"
 
-    return header.lower().replace(" ", "-")
+    sanitized = _UNSAFE_FILENAME_CHARS_RE.sub("-", header.strip())
+    return sanitized.lower().replace(" ", "-").strip(".")
 
 
 def filename_to_header(filename: str) -> str:

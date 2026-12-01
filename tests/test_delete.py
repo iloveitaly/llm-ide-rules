@@ -208,7 +208,7 @@ def test_delete_no_matching_files():
 
 
 def test_delete_default_types():
-    """Test delete without specifying types deletes all default types."""
+    """Test delete without specifying types deletes all default types including grok."""
     runner = CliRunner()
 
     with tempfile.TemporaryDirectory() as temp_dir:
@@ -218,6 +218,7 @@ def test_delete_default_types():
         (temp_path / ".github" / "instructions").mkdir(parents=True)
         (temp_path / ".github" / "prompts").mkdir(parents=True)
         (temp_path / ".claude" / "rules").mkdir(parents=True)
+        (temp_path / ".agents" / "rules").mkdir(parents=True)
         (temp_path / "AGENTS.md").write_text("test")
 
         result = runner.invoke(
@@ -230,6 +231,7 @@ def test_delete_default_types():
         assert not (temp_path / ".github" / "instructions").exists()
         assert (temp_path / ".github" / "prompts").exists()
         assert not (temp_path / ".claude" / "rules").exists()
+        assert not (temp_path / ".agents" / "rules").exists()
         assert not (temp_path / "AGENTS.md").exists()
 
 
@@ -388,3 +390,19 @@ def test_delete_default_ignores_node_modules_and_venv():
         assert node_modules_agents.exists()
         assert venv_agents.exists()
         assert "were skipped because they don't match" not in result.stdout
+
+
+def test_delete_safe_mode_preserves_unmanaged_when_only_marker_present(tmp_path: Path):
+    """Empty instructions.md with only the cloned marker must not delete manual general files."""
+    runner = CliRunner()
+    (tmp_path / "instructions.md").write_text(
+        "<!-- END CLONED INSTRUCTIONS -->\n", encoding="utf-8"
+    )
+    cursor_rules = tmp_path / ".cursor" / "rules"
+    cursor_rules.mkdir(parents=True)
+    manual_general = cursor_rules / "general.mdc"
+    manual_general.write_text("Manual general rule", encoding="utf-8")
+
+    result = runner.invoke(app, ["delete", "--target", str(tmp_path), "--yes"])
+    assert result.exit_code == 0
+    assert manual_general.exists()

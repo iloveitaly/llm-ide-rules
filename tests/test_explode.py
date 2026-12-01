@@ -459,14 +459,11 @@ Here are unmapped rules.
         assert "Here are unmapped rules." in agents_content
 
 
-def test_explode_ignores_marker():
-    """Test that explode ignores the custom instructions marker and everything after it."""
+def test_explode_includes_content_after_marker(tmp_path: Path):
+    """Test that explode includes custom preamble and sections after the cloned marker."""
     runner = CliRunner()
 
-    with tempfile.TemporaryDirectory() as temp_dir:
-        os.chdir(temp_dir)
-
-        instructions_content = """# Sample Instructions
+    instructions_content = """# Sample Instructions
 
 ## Python
 globs: *.py
@@ -475,21 +472,37 @@ Here are Python rules.
 
 <!-- END CLONED INSTRUCTIONS -->
 
+Local preamble rule.
+
 ## Custom Local Section
-This should be ignored.
+This should be exploded locally.
 """
-        Path("instructions.md").write_text(instructions_content)
+    (tmp_path / "instructions.md").write_text(instructions_content, encoding="utf-8")
 
-        result = runner.invoke(app, ["explode", "cursor"])
+    result = runner.invoke(
+        app, ["explode", "cursor", "agents", "--target", str(tmp_path)]
+    )
 
-        assert result.exit_code == 0
+    assert result.exit_code == 0
 
-        assert Path(".cursor/rules/python.mdc").exists()
-        python_content = Path(".cursor/rules/python.mdc").read_text()
-        assert "Here are Python rules." in python_content
-        assert "Custom Local Section" not in python_content
-        assert "This should be ignored." not in python_content
-        assert not Path(".cursor/commands").exists()
+    python_content = (tmp_path / ".cursor/rules/python.mdc").read_text(encoding="utf-8")
+    assert "Here are Python rules." in python_content
+
+    local_section = tmp_path / ".cursor/rules/custom-local-section.mdc"
+    assert local_section.exists()
+    assert "This should be exploded locally." in local_section.read_text(
+        encoding="utf-8"
+    )
+
+    general_content = (tmp_path / ".cursor/rules/general.mdc").read_text(
+        encoding="utf-8"
+    )
+    assert "Local preamble rule." in general_content
+
+    agents_content = (tmp_path / "AGENTS.md").read_text(encoding="utf-8")
+    assert "Local preamble rule." in agents_content
+    assert "## Custom Local Section" in agents_content
+    assert "This should be exploded locally." in agents_content
 
 
 def test_explode_infers_already_exploded_agents():
@@ -638,7 +651,9 @@ Here are Python rules for development.
         assert explode_result.exit_code == 0
         assert Path(".agents/rules/general.md").exists()
 
-        implode_result = runner.invoke(app, ["implode", agent_name, "roundtrip.md"])
+        implode_result = runner.invoke(
+            app, ["implode", agent_name, "-o", "roundtrip.md"]
+        )
         assert implode_result.exit_code == 0
 
         roundtrip = Path("roundtrip.md").read_text()

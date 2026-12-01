@@ -51,7 +51,8 @@ dev = [
 ]
 
 [tool.pyright]
-exclude = ["examples/", "playground/", "tmp/", ".venv/", "tests/"]
+typeCheckingMode = "standard"
+exclude = ["examples/", "playground/", "tmp/", ".venv/"]
 
 [tool.pytest.ini_options]
 addopts = "--cov --cov-report=term-missing --cov-report=html:tmp/htmlcov"
@@ -62,4 +63,4 @@ plugins = ["covdefaults"]
 source = ["llm_ide_rules"]
 
 [tool.coverage.report]
-fail_under = 50
+fail_under = 85

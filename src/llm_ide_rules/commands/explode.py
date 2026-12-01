@@ -5,65 +5,11 @@ from typing import Annotated
 
 import typer
 
-from llm_ide_rules.agents import get_agent
-from llm_ide_rules.agents.base import (
-    BaseAgent,
-    replace_header_with_proper_casing,
-)
-from llm_ide_rules.constants import (
-    DOTAGENTS_LAYOUT_CLIENTS,
-    EXPLODE_AGENTS,
-    INSTRUCTIONS_MARKER,
-    VALID_AGENTS,
-    ensure_agents_adapter,
-    header_to_filename,
-    parse_client_names,
-)
+from llm_ide_rules.clients import plan_explode
+from llm_ide_rules.constants import VALID_AGENTS, parse_client_names
 from llm_ide_rules.detect import describe_resolved_agents, resolve_target_agents
 from llm_ide_rules.log import log
-from llm_ide_rules.markdown_parser import parse_sections
-
-
-def process_unmapped_as_always_apply(
-    section_name: str,
-    section_content: list[str],
-    rule_agents: list[tuple[BaseAgent, Path]],
-) -> bool:
-    "process an unmapped section as an always-apply rule"
-
-    if not any(line.strip() for line in section_content):
-        return False
-
-    filename = header_to_filename(section_name)
-    section_content = replace_header_with_proper_casing(section_content, section_name)
-
-    for agent, rules_dir in rule_agents:
-        agent.write_rule(
-            section_content,
-            filename,
-            rules_dir,
-            glob_pattern=None,
-            description=section_name,
-        )
-
-    return True
-
-
-def get_always_apply_rule_agents(
-    agent_instances: dict[str, BaseAgent], agent_dirs: dict[str, dict[str, Path]]
-) -> list[tuple[BaseAgent, Path]]:
-    "return rule-capable agents that should receive always-apply sections"
-
-    eligible_agent_names = [
-        agent_name
-        for agent_name in agent_instances
-        if "rules" in agent_dirs[agent_name]
-    ]
-
-    return [
-        (agent_instances[agent_name], agent_dirs[agent_name]["rules"])
-        for agent_name in eligible_agent_names
-    ]
+from llm_ide_rules.markdown_parser import parse_source_document
 
 
 def explode_implementation(
@@ -102,169 +48,52 @@ def explode_implementation(
         working_dir=working_dir,
     )
 
-    if "all" in requested_agents:
-        agents_to_process = list(EXPLODE_AGENTS)
-    else:
-        agents_to_process = ensure_agents_adapter(list(requested_agents))
-
-    # initialize agents and create directories
-    agent_instances = {}
-    agent_dirs = {}
-
-    for agent_name in agents_to_process:
-        agent_instances[agent_name] = get_agent(agent_name)
-        current_agent = agent_instances[agent_name]
-
-        agent_dir_map = {}
-        if current_agent.rules_dir:
-            agent_dir_map["rules"] = working_dir / current_agent.rules_dir
-
-        agent_dirs[agent_name] = agent_dir_map
-
     input_file_path = Path(input_file)
     input_path = (
         input_file_path if input_file_path.is_absolute() else working_dir / input_file
     )
 
     try:
-        input_text = input_path.read_text()
-
-        # strip marker and everything after it if present
-        marker = INSTRUCTIONS_MARKER
-        if marker in input_text:
-            log.info(
-                "ignoring content after marker in instructions file", marker=marker
-            )
-            input_text = input_text.split(marker, 1)[0]
+        input_text = input_path.read_text(encoding="utf-8")
     except FileNotFoundError as e:
         log.error("input file not found", input_file=input_path)
         error_msg = f"Input file not found: {input_path}"
         typer.echo(typer.style(error_msg, fg=typer.colors.RED), err=True)
         raise typer.Exit(1) from e
 
-    # parse instructions
-    general, instruction_sections = parse_sections(input_text)
+    doc = parse_source_document(input_text).merged_for_explode()
+    plan = plan_explode(
+        doc,
+        requested_agents,
+        working_dir,
+        agents_filename=agents_filename,
+    )
 
-    # calculate counts for reporting
-    rules_count = 0
-    if any(line.strip() for line in general):
-        rules_count += 1
+    for warning in plan.warnings:
+        typer.secho(warning, fg=typer.colors.YELLOW, err=True)
 
-    for section_data in instruction_sections.values():
-        if any(line.strip() for line in section_data.content):
-            rules_count += 1
+    for artifact in plan.artifacts:
+        dest = working_dir / artifact.rel_path
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(artifact.content, encoding="utf-8")
 
-    # preamble (text before the first ##) is an always-apply rule
-    # github stores it as copilot-instructions.md instead of a rules-dir file
-    if any(line.strip() for line in general):
-        if "github" in agent_instances:
-            agent_instances["github"].write_general_instructions(general, working_dir)
-
-        for agent_instance, rules_dir in get_always_apply_rule_agents(
-            agent_instances, agent_dirs
-        ):
-            if agent_instance.name == "github":
-                continue
-
-            agent_instance.write_rule(
-                general,
-                "general",
-                rules_dir,
-                glob_pattern=None,
-                description="General Instructions",
-            )
-
-    # process sections for agents that support rules
-    rules_sections: dict[str, list[str]] = {}
-    section_globs: dict[str, str | None] = {}
-
-    for section_name, section_data in instruction_sections.items():
-        content = section_data.content
-        glob_pattern = section_data.glob_pattern
-
-        if not any(line.strip() for line in content):
-            continue
-
-        rules_sections[section_name] = content
-        section_globs[section_name] = glob_pattern
-        filename = header_to_filename(section_name)
-
-        section_content = replace_header_with_proper_casing(content, section_name)
-
-        if glob_pattern is None:
-            # no directive = alwaysApply
-            rule_agents = get_always_apply_rule_agents(agent_instances, agent_dirs)
-
-            if rule_agents:
-                process_unmapped_as_always_apply(
-                    section_name,
-                    section_content,
-                    rule_agents,
-                )
-        else:
-            # has glob pattern or is manual = file-specific rule
-            for agent_name, agent_instance in agent_instances.items():
-                if "rules" not in agent_dirs[agent_name]:
-                    continue
-
-                agent_instance.write_rule(
-                    section_content,
-                    filename,
-                    agent_dirs[agent_name]["rules"],
-                    glob_pattern,
-                    description=section_name,
-                )
-
-    # generate root documentation for agents that support it
-    for agent_name, agent_inst in agent_instances.items():
-        # special case for 'agents' adapter to use custom filename
-        if agent_name == "agents":
-            agent_inst.generate_root_doc(
-                general,
-                rules_sections,
-                working_dir,
-                section_globs=section_globs,
-                filename=agents_filename,
-            )
-        else:
-            agent_inst.generate_root_doc(
-                general,
-                rules_sections,
-                working_dir,
-                section_globs=section_globs,
-            )
-
-    created_dirs = []
-
-    for agent_name in agents_to_process:
-        if agent_dirs[agent_name]:
-            dir_name = (
-                ".agents/"
-                if agent_name in DOTAGENTS_LAYOUT_CLIENTS
-                else f".{agent_name}/"
-            )
-            created_dirs.append(dir_name)
-        # else: agent has no directories (e.g., agents which only generates root doc)
-
-    created_dirs = list(dict.fromkeys(created_dirs))
-
-    if rules_count == 0:
+    if plan.rules_count == 0:
         success_msg = "Created root documentation files"
         typer.echo(typer.style(success_msg, fg=typer.colors.GREEN))
         return
 
-    rules_word = "rule" if rules_count == 1 else "rules"
-    counts_msg = f"Created {rules_count} {rules_word}"
+    rules_word = "rule" if plan.rules_count == 1 else "rules"
+    counts_msg = f"Created {plan.rules_count} {rules_word}"
 
-    if not created_dirs:
+    if not plan.created_dirs:
         success_msg = f"{counts_msg} in root documentation files"
         typer.echo(typer.style(success_msg, fg=typer.colors.GREEN))
         return
 
-    if len(created_dirs) == 1:
-        success_msg = f"{counts_msg} in {created_dirs[0]} directory"
+    if len(plan.created_dirs) == 1:
+        success_msg = f"{counts_msg} in {plan.created_dirs[0]} directory"
     else:
-        success_msg = f"{counts_msg} across {len(created_dirs)} directories"
+        success_msg = f"{counts_msg} across {len(plan.created_dirs)} directories"
     typer.echo(typer.style(success_msg, fg=typer.colors.GREEN))
 
 
@@ -283,10 +112,14 @@ def explode_main(
         str,
         typer.Option("--input", "-i", help="Input markdown file"),
     ] = "instructions.md",
+    target_dir: Annotated[
+        str,
+        typer.Option("--target", "-t", help="Target directory to write exploded files"),
+    ] = ".",
 ) -> None:
     "convert instruction file to separate rule files"
 
-    working_dir = Path.cwd()
+    working_dir = Path(target_dir).resolve()
     requested_agents = parse_client_names(agents)
 
     if not requested_agents:

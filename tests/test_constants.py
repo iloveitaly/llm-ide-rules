@@ -79,12 +79,14 @@ def test_header_to_filename_roundtrip():
 
 
 def test_header_to_filename_special_characters():
-    """Test that header_to_filename handles spaces correctly."""
+    """Test that header_to_filename handles spaces and unsafe path chars."""
     assert header_to_filename("My Special Rule") == "my-special-rule"
     assert (
         header_to_filename("Rule With  Multiple  Spaces")
         == "rule-with--multiple--spaces"
     )
+    assert header_to_filename("CI/CD") == "ci-cd"
+    assert header_to_filename("Node.js") == "node.js"
 
 
 def test_filename_to_header_special_characters():

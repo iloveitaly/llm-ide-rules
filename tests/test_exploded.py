@@ -32,13 +32,14 @@ def test_exploded_multiple_clients(tmp_path: Path):
     runner = CliRunner()
     (tmp_path / ".cursor").mkdir()
     (tmp_path / "CLAUDE.md").touch()
-    (tmp_path / ".agents").mkdir()
+    (tmp_path / ".gemini").mkdir()
+    (tmp_path / ".agents" / "rules").mkdir(parents=True)
 
     result = runner.invoke(app, ["exploded", "--target", str(tmp_path)])
 
     assert result.exit_code == 0
     lines = result.stdout.strip().split("\n")
-    assert lines == ["cursor", "claude", "antigravity"]
+    assert lines == ["cursor", "claude", "antigravity", "grok"]
 
 
 def test_exploded_codex_client(tmp_path: Path):

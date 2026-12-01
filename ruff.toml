@@ -1,7 +1,6 @@
 extend-exclude = [
     "playground",
     "playground.py",
-    "tests/conftest.py",
     ".copier",
     "tmp",
 ]

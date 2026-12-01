@@ -590,3 +590,21 @@ Python rules.
     assert "Some details about python inside general coding." in filtered
     assert "## Python\n" not in filtered
     assert "Python rules." not in filtered
+
+
+def test_filter_markdown_by_globs_brace_expansion():
+    "test brace-group glob splitting and matching like **/*.{ts,tsx}"
+    text = """## TypeScript
+globs: **/*.{ts,tsx}
+
+TS rules.
+
+## Python
+globs: **/*.py
+
+Python rules.
+"""
+    filtered, omitted = filter_markdown_by_globs(text, include_globs=["**/*.tsx"])
+    assert omitted == ["Python"]
+    assert "## TypeScript" in filtered
+    assert "## Python" not in filtered

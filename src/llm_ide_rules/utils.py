@@ -1,116 +1,59 @@
 "utility functions for LLM IDE rules"
 
-import re
+import json
 from collections.abc import Mapping
 from pathlib import Path
 
-from llm_ide_rules.constants import INSTRUCTIONS_MARKER
+from llm_ide_rules.constants import IGNORED_WALK_DIRS, INSTRUCTIONS_MARKER
+from llm_ide_rules.jsonc import update_jsonc_top_level
 
 
 def modify_json_file(file_path: Path, updates: Mapping[str, object]) -> bool:
-    """Modify a JSON/JSONC file by adding MISSING keys using string manipulation to preserve comments.
+    """Update top-level keys in a JSON or JSONC file while preserving comments.
 
     Returns:
         bool: True if changes were written to the file, False otherwise.
     """
 
     if not file_path.exists():
-        # create new file with standard json if it doesn't exist
-        import json
-
         file_path.parent.mkdir(parents=True, exist_ok=True)
-        file_path.write_text(json.dumps(updates, indent=2))
+        file_path.write_text(
+            json.dumps(dict(updates), indent=2) + "\n", encoding="utf-8"
+        )
         return True
 
-    original_content = file_path.read_text()
-    content = original_content
+    original_content = file_path.read_text(encoding="utf-8")
+    updated_content = update_jsonc_top_level(original_content, updates)
 
-    for key, value in updates.items():
-        # prepare the value representation (basic json serialization)
-        if isinstance(value, bool):
-            val_str = "true" if value else "false"
-        elif isinstance(value, (int, float)):
-            val_str = str(value)
-        elif isinstance(value, str):
-            val_str = f'"{value}"'
-        else:
-            import json
-
-            val_str = json.dumps(value)
-
-        escaped_key = re.escape(key)
-        # capture key prefix and value while stopping before boundary delimiters
-        pattern = re.compile(
-            rf"""
-            (                   # capture group 1: key part with optional quotes and colon
-                ["']?           # optional quote before key
-                {escaped_key}   # escaped key name
-                ["']?           # optional quote after key
-                \s*:\s*         # colon separator with optional whitespace
-            )
-            (                   # capture group 2: value part
-                [^,\n\r}}]+?    # value characters up to boundary delimiter
-            )
-            (?=                 # positive lookahead boundary
-                \s*             # optional whitespace
-                (?:,|\n|\r|\}}|\/\/|\/\*) # stop before comma, newline, closing brace, or comment
-            )
-            """,
-            re.VERBOSE | re.MULTILINE,
-        )
-
-        match = pattern.search(content)
-        if match:
-            # key exists, replace the value part
-            key_part = match.group(1)
-            # replace the value part (group 2) with new value
-            new_entry = f"{key_part}{val_str}"
-            content = content[: match.start()] + new_entry + content[match.end() :]
-        else:
-            # insert new key
-            last_brace_idx = content.rfind("}")
-            if last_brace_idx != -1:
-                insertion_point = last_brace_idx
-
-                # look backwards for the first non-whitespace character before the brace
-                prev_char_idx = insertion_point - 1
-                while prev_char_idx >= 0 and content[prev_char_idx].isspace():
-                    prev_char_idx -= 1
-
-                # detect indentation from the previous line if possible
-                line_start = content.rfind("\n", 0, insertion_point)
-                if line_start != -1:
-                    indent_pattern = re.compile(
-                        r"""
-                        ^       # start of line
-                        (\s*)   # leading whitespace indentation
-                        """,
-                        re.VERBOSE,
-                    )
-                    indent_match = indent_pattern.match(content[line_start + 1 :])
-                    indent = indent_match.group(1) if indent_match else "  "
-                else:
-                    indent = "  "
-
-                if prev_char_idx >= 0:
-                    prev_char = content[prev_char_idx]
-                    # if the last thing wasn't a comma or opening brace, we need a comma
-                    if prev_char not in ["{", ","]:
-                        new_entry = f',\n{indent}"{key}": {val_str}'
-                    else:
-                        new_entry = f'\n{indent}"{key}": {val_str}'
-
-                    content = (
-                        content[:insertion_point]
-                        + new_entry
-                        + content[insertion_point:]
-                    )
-
-    if content != original_content:
-        file_path.write_text(content)
+    if updated_content != original_content:
+        file_path.write_text(updated_content, encoding="utf-8")
         return True
 
     return False
+
+
+def find_recursive_files(target_dir: Path, file_pattern: str) -> list[Path]:
+    "find files matching pattern while pruning dependency and cache directories"
+
+    if not target_dir.is_dir():
+        return []
+
+    matching_files: list[Path] = []
+    for root, dirs, files in target_dir.walk(top_down=True):
+        # prune ignored directories so walk does not descend into them
+        dirs[:] = [d for d in dirs if d not in IGNORED_WALK_DIRS]
+
+        for file_name in files:
+            file_path = root / file_name
+            if not file_path.is_file():
+                continue
+
+            if not file_path.match(file_pattern):
+                continue
+
+            matching_files.append(file_path)
+
+    return matching_files
 
 
 def resolve_target_dir(base_dir: Path, glob_pattern: str | None) -> Path:
@@ -136,7 +79,6 @@ def find_project_root(start_path: Path | None = None) -> Path:
         start_path = Path.cwd()
 
     path = start_path.resolve()
-    # check current directory and parents
     for parent in [path, *path.parents]:
         if (parent / ".git").exists():
             return parent
@@ -149,7 +91,6 @@ def find_project_root(start_path: Path | None = None) -> Path:
         if (parent / ".github").exists():
             return parent
 
-    # fallback to current directory
     return start_path
 
 

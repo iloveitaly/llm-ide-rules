@@ -148,6 +148,17 @@ clean:
     find . -type f -name "*.pyc" -delete
     find . -type d -name "__pycache__" -delete || true
 
+# Stage exploded IDE instruction files committed as smoke tests
+stage_instructions:
+    git add -- \
+        .agents/rules \
+        .claude/rules \
+        .cursor/rules \
+        .github/copilot-instructions.md \
+        .github/instructions \
+        ':(glob)**/AGENTS.md' \
+        ':(glob)**/CLAUDE.md'
+
 # Update copier template
 update_from_upstream_template:
     uv tool run --with jinja2_shell_extension \

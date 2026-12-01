@@ -1,238 +1,134 @@
 "implode command: bundle rule files into a single instruction file"
 
+from pathlib import Path
 from typing import Annotated
 
 import typer
 
-from llm_ide_rules.agents import get_agent
+from llm_ide_rules.clients import CLIENTS, get_client
+from llm_ide_rules.constants import INSTRUCTIONS_MARKER, parse_client_names
+from llm_ide_rules.detect import detect_active_agents, detect_runtime_agent
 from llm_ide_rules.log import log
-from llm_ide_rules.utils import find_project_root
+from llm_ide_rules.markdown_parser import (
+    parse_source_document,
+    render_instruction_doc,
+    strip_local_from_collected,
+)
+from llm_ide_rules.utils import find_project_root, preserve_custom_content
 
 
-def _bundle_agents_md(label: str, output: str = "instructions.md") -> bool:
-    "bundle AGENTS.md files into instructions.md (or specified output)"
-    agents_agent = get_agent("agents")
-    base_dir = find_project_root()
-    instructions_output_path = base_dir / output
-    rules_written = agents_agent.bundle_rules(instructions_output_path)
+def _resolve_implode_client(
+    agent: str | None,
+    base_dir: Path,
+    filename: str,
+) -> str:
+    "resolve the single client to implode, validating explicit input or auto-detecting"
 
-    if rules_written:
-        success_msg = f"Bundled {label} rules (AGENTS.md) into {output}"
-        typer.echo(typer.style(success_msg, fg=typer.colors.GREEN))
-        return True
+    if agent is not None:
+        parsed = parse_client_names(agent)
+        if len(parsed) != 1 or parsed[0] not in CLIENTS:
+            valid = ", ".join(CLIENTS.keys())
+            typer.echo(
+                typer.style(
+                    f"Invalid agent '{agent}'. Must be one of: {valid}",
+                    fg=typer.colors.RED,
+                ),
+                err=True,
+            )
+            raise typer.Exit(1)
+        return parsed[0]
 
-    log.info("no AGENTS.md files to bundle", provider=label)
-    return False
+    for candidate in detect_active_agents(base_dir):
+        if CLIENTS[candidate].backend.has_source(base_dir, filename=filename):
+            typer.echo(f"Detected active agents: {candidate}")
+            return candidate
 
+    runtime = detect_runtime_agent()
+    if (
+        runtime
+        and runtime in CLIENTS
+        and CLIENTS[runtime].backend.has_source(base_dir, filename=filename)
+    ):
+        typer.echo(f"Detected runtime environment: {runtime}")
+        return runtime
 
-def _require_agents_md(label: str, output: str) -> None:
-    "bundle AGENTS.md and exit when that is the client's only instruction file"
-
-    if _bundle_agents_md(label, output):
-        return
-
-    error_msg = f"No {label} AGENTS.md files found to bundle"
-    typer.echo(typer.style(error_msg, fg=typer.colors.RED), err=True)
+    typer.echo(
+        typer.style("No agent rule files found to implode.", fg=typer.colors.RED),
+        err=True,
+    )
     raise typer.Exit(1)
 
 
-def cursor(
+def implode_main(
+    agent: Annotated[
+        str | None,
+        typer.Argument(
+            help=(
+                "Agent to bundle rules from (cursor, github, claude, grok, "
+                "agents, opencode, codex, antigravity). Defaults to detected "
+                "agent on disk, then current runtime environment."
+            )
+        ),
+    ] = None,
     output: Annotated[
-        str, typer.Argument(help="Output file for rules")
+        str,
+        typer.Option("--output", "-o", help="Output markdown file"),
     ] = "instructions.md",
-) -> None:
-    "bundle Cursor rules into instructions.md"
-
-    agent = get_agent("cursor")
-    base_dir = find_project_root()
-
-    rules_dir = agent.rules_dir
-    if not rules_dir:
-        log.error("cursor rules directory not configured")
-        raise typer.Exit(1)
-
-    log.info("bundling cursor rules", rules_dir=rules_dir)
-
-    rules_path = base_dir / rules_dir
-    if not rules_path.exists():
-        log.error("cursor rules directory not found", rules_dir=rules_path)
-        error_msg = f"Cursor rules directory not found: {rules_path}"
-        typer.echo(typer.style(error_msg, fg=typer.colors.RED), err=True)
-        raise typer.Exit(1)
-
-    output_path = base_dir / output
-    rules_written = agent.bundle_rules(output_path)
-    if rules_written:
-        success_msg = f"Bundled cursor rules into {output}"
-        typer.echo(typer.style(success_msg, fg=typer.colors.GREEN))
-    else:
-        output_path.unlink(missing_ok=True)
-        log.info("no cursor rules to bundle")
-
-
-def github(
-    output: Annotated[
-        str, typer.Argument(help="Output file for instructions")
-    ] = "instructions.md",
-) -> None:
-    "bundle GitHub instructions into instructions.md"
-
-    agent = get_agent("github")
-    base_dir = find_project_root()
-
-    rules_dir = agent.rules_dir
-    if not rules_dir:
-        log.error("github rules directory not configured")
-        raise typer.Exit(1)
-
-    log.info("bundling github instructions", instructions_dir=rules_dir)
-
-    rules_path = base_dir / rules_dir
-    if not rules_path.exists():
-        log.error(
-            "github instructions directory not found", instructions_dir=rules_path
-        )
-        error_msg = f"GitHub instructions directory not found: {rules_path}"
-        typer.echo(typer.style(error_msg, fg=typer.colors.RED), err=True)
-        raise typer.Exit(1)
-
-    output_path = base_dir / output
-    instructions_written = agent.bundle_rules(output_path)
-    if instructions_written:
-        success_msg = f"Bundled github instructions into {output}"
-        typer.echo(typer.style(success_msg, fg=typer.colors.GREEN))
-    else:
-        output_path.unlink(missing_ok=True)
-        log.info("no github instructions to bundle")
-
-
-def claude(
-    output: Annotated[
-        str, typer.Argument(help="Output file for instructions")
-    ] = "instructions.md",
-) -> None:
-    "bundle Claude Code rules into instructions.md"
-
-    agent = get_agent("claude")
-    base_dir = find_project_root()
-
-    rules_dir = agent.rules_dir
-    if not rules_dir:
-        log.error("claude code rules directory not configured")
-        raise typer.Exit(1)
-
-    log.info("bundling claude code rules", rules_dir=rules_dir)
-
-    rules_path = base_dir / rules_dir
-    if not rules_path.exists():
-        log.error("claude code rules directory not found", rules_dir=rules_path)
-        error_msg = f"Claude Code rules directory not found: {rules_path}"
-        typer.echo(typer.style(error_msg, fg=typer.colors.RED), err=True)
-        raise typer.Exit(1)
-
-    output_path = base_dir / output
-    instructions_written = agent.bundle_rules(output_path)
-    if instructions_written:
-        success_msg = f"Bundled claude rules into {output}"
-        typer.echo(typer.style(success_msg, fg=typer.colors.GREEN))
-    else:
-        output_path.unlink(missing_ok=True)
-        log.info("no claude rules to bundle")
-
-
-def _bundle_dot_agents(
-    output: str = "instructions.md",
-    label: str = "grok",
-) -> None:
-    "shared implementation for .agents layout providers (grok)"
-
-    agent = get_agent(label)
-    base_dir = find_project_root()
-
-    rules_dir = agent.rules_dir
-    if not rules_dir:
-        log.error("rules directory not configured", provider=label)
-        raise typer.Exit(1)
-
-    log.info("bundling rules", provider=label, rules_dir=rules_dir)
-
-    rules_path = base_dir / rules_dir
-    if not rules_path.exists():
-        log.error("rules directory not found", provider=label, rules_dir=rules_path)
-        error_msg = f"{label.title()} rules directory not found: {rules_path}"
-        typer.echo(typer.style(error_msg, fg=typer.colors.RED), err=True)
-        raise typer.Exit(1)
-
-    output_path = base_dir / output
-    instructions_written = agent.bundle_rules(output_path)
-    if instructions_written:
-        success_msg = f"Bundled {label} rules into {output}"
-        typer.echo(typer.style(success_msg, fg=typer.colors.GREEN))
-    else:
-        output_path.unlink(missing_ok=True)
-        log.info("no rules to bundle", provider=label)
-
-
-def antigravity(
-    output: Annotated[
-        str, typer.Argument(help="Output file for instructions")
-    ] = "instructions.md",
-) -> None:
-    "bundle Antigravity AGENTS.md into instructions.md"
-
-    _require_agents_md("Antigravity", output)
-
-
-def grok(
-    output: Annotated[
-        str, typer.Argument(help="Output file for instructions")
-    ] = "instructions.md",
-) -> None:
-    "bundle Grok (.agents) rules into instructions.md"
-    _bundle_dot_agents(output, "grok")
-
-
-def agents(
-    output: Annotated[
-        str, typer.Argument(help="Output file for rules")
-    ] = "instructions.md",
+    target_dir: Annotated[
+        str | None,
+        typer.Option("--target", "-t", help="Target project directory"),
+    ] = None,
     filename: Annotated[
         str,
-        typer.Option("--filename", "-f", help="Filename to bundle (e.g. AGENTS.md)"),
+        typer.Option("--filename", "-f", help="Markdown filename when bundling agents"),
     ] = "AGENTS.md",
 ) -> None:
-    "bundle unified markdown files (default AGENTS.md) into instructions.md"
+    "bundle rule files from an agent into a single instruction file"
 
-    agent = get_agent("agents")
-    base_dir = find_project_root()
+    base_dir = Path(target_dir).resolve() if target_dir else find_project_root()
+    selected_name = _resolve_implode_client(agent, base_dir, filename)
+    client = get_client(selected_name)
 
-    log.info("bundling files", filename=filename)
+    if not client.backend.has_source(base_dir, filename=filename):
+        log.error("source rules not found for client", client=selected_name)
+        typer.echo(
+            typer.style(
+                f"No {selected_name} rules found in {base_dir}",
+                fg=typer.colors.RED,
+            ),
+            err=True,
+        )
+        raise typer.Exit(1)
 
-    output_path = base_dir / output
-    rules_written = agent.bundle_rules(output_path, filename=filename)
-    if rules_written:
-        success_msg = f"Bundled {filename} files into {output}"
-        typer.echo(typer.style(success_msg, fg=typer.colors.GREEN))
-    else:
-        output_path.unlink(missing_ok=True)
-        log.info("no files to bundle", filename=filename)
+    output_arg = Path(output)
+    output_path = output_arg if output_arg.is_absolute() else base_dir / output_arg
 
+    existing_text = (
+        output_path.read_text(encoding="utf-8") if output_path.is_file() else ""
+    )
+    existing_source = parse_source_document(existing_text) if existing_text else None
+    section_order = (
+        [sec.title for sec in existing_source.merged_for_explode().sections]
+        if existing_source
+        else None
+    )
 
-def opencode(
-    output: Annotated[
-        str, typer.Argument(help="Output file for instructions")
-    ] = "instructions.md",
-) -> None:
-    "bundle OpenCode AGENTS.md into instructions.md"
+    collected = client.backend.collect(
+        base_dir, section_order=section_order, filename=filename
+    )
+    if existing_source and INSTRUCTIONS_MARKER in existing_text:
+        collected = strip_local_from_collected(collected, existing_source)
 
-    _require_agents_md("OpenCode", output)
+    if collected.is_empty():
+        log.info("no rules to bundle", client=selected_name)
+        typer.echo(f"No {selected_name} rules found to bundle.")
+        return
 
+    rendered = render_instruction_doc(collected)
+    final_content = preserve_custom_content(rendered, existing_text)
 
-def codex(
-    output: Annotated[
-        str, typer.Argument(help="Output file for instructions")
-    ] = "instructions.md",
-) -> None:
-    "bundle Codex AGENTS.md into instructions.md"
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(final_content, encoding="utf-8")
 
-    _require_agents_md("Codex", output)
+    label = filename if selected_name == "agents" else f"{selected_name} rules"
+    typer.echo(typer.style(f"Bundled {label} into {output}", fg=typer.colors.GREEN))
