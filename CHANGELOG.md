@@ -1,5 +1,30 @@
 # Changelog
 
+## [1.0.0](https://github.com/iloveitaly/llm-ide-rules/compare/v0.22.0...v1.0.0) (2026-12-03)
+
+
+### ⚠ BREAKING CHANGES
+
+* remove commands.md and IDE slash-command support ([#149](https://github.com/iloveitaly/llm-ide-rules/issues/149))
+
+### Documentation
+
+* add Cloudflare Worker tracing and test rules ([4542fa8](https://github.com/iloveitaly/llm-ide-rules/commit/4542fa84dc215f7c1bcc3de130122a72e5722058))
+* add Cloudflare Workers Terraform rules ([98f2add](https://github.com/iloveitaly/llm-ide-rules/commit/98f2add7166b700a24a7550ea73e4635aec963aa))
+* add secrets rules and update guidelines ([d913b34](https://github.com/iloveitaly/llm-ide-rules/commit/d913b340b42ee85b2dfafc76fcd536636b73e495))
+* add TODO comment rule for temporary workarounds ([985a619](https://github.com/iloveitaly/llm-ide-rules/commit/985a619ebf9dd44f1078ced30022fc47c380b024))
+* discourage unnecessary toggles in terraform instructions ([ac670af](https://github.com/iloveitaly/llm-ide-rules/commit/ac670af8a8976bc75f9b6ca06a4bf0ecc63dc535))
+* expand terraform guidelines and safety rules ([5e78325](https://github.com/iloveitaly/llm-ide-rules/commit/5e78325d83ec4b947c8338fd904d2f40fdf02798))
+* require TODO comments on temporary workarounds ([756f8be](https://github.com/iloveitaly/llm-ide-rules/commit/756f8bea0632d3060abd4175de2fe731d47d6a86))
+* **terraform:** discourage precautionary toggles ([ab8e58a](https://github.com/iloveitaly/llm-ide-rules/commit/ab8e58ac65bebc3a6c729f9d5a441b110d560280))
+* update developer instructions and guidelines ([58fe010](https://github.com/iloveitaly/llm-ide-rules/commit/58fe0102594aa749a37e1ae86cd79ca3278ff6c4))
+* update rules for justfiles, comments, and migrations ([a46b1bc](https://github.com/iloveitaly/llm-ide-rules/commit/a46b1bc9ee566569354152c8418ed849c235a1e2))
+
+
+### Code Refactoring
+
+* remove commands.md and IDE slash-command support ([#149](https://github.com/iloveitaly/llm-ide-rules/issues/149)) ([63144ce](https://github.com/iloveitaly/llm-ide-rules/commit/63144ceeccd8a7b067070649fd728ad12c065636))
+
 ## [0.22.0](https://github.com/iloveitaly/llm-ide-rules/compare/v0.21.1...v0.22.0) (2026-11-10)
 
 
