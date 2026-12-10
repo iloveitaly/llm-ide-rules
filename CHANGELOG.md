@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.0.1](https://github.com/iloveitaly/llm-ide-rules/compare/v1.0.0...v1.0.1) (2026-12-10)
+
+
+### Documentation
+
+* add dev reload and project memory instructions ([18186aa](https://github.com/iloveitaly/llm-ide-rules/commit/18186aab1cf326aed9a5a600806e14192472a892))
+* add project memory and continuous learning rules ([e654f40](https://github.com/iloveitaly/llm-ide-rules/commit/e654f40cbb7de9e8b1105b4dac36f8dfaf651795))
+* document in-place dev service reload ([454f3c8](https://github.com/iloveitaly/llm-ide-rules/commit/454f3c89ac6ade58d90863193d6ad0bdeaf8f25a))
+
 ## [1.0.0](https://github.com/iloveitaly/llm-ide-rules/compare/v0.22.0...v1.0.0) (2026-12-03)
 
 
