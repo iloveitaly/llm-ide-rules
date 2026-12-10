@@ -86,6 +86,7 @@ Pay careful attention to these instructions when running tests, generating datab
 - When addressing review feedback, apply the underlying lesson to comparable code added or changed on the branch, not just the commented location.
 - Run `just` to understand the more important workflow commands.
   - Run `just --list` to see all available pre-written workflow development commands.
+- To reload `just dev` services in place (including picking up `env/*.sh` and `dekit.yaml` changes), run `dekit reload --yes && dekit restart +app --wait --wait-timeout 60s` instead of re-running `just dev` (which blocks on `dekit attach`). Swap `+app` for `+server`, `+watcher`, or `'**'` to target servers, watchers, or all tasks including `db_seed` and `chrome_tunnel`.
 - **IMPORTANT:** Never manually set environment variables that are required. You can set optional variables for debugging, but any missing required environment variables is an error that should be reported and you should stop your work immediately.
 - Do not worry about cleaning up the environment. This is done automatically.
 - Run python code with `uv run python`
@@ -94,3 +95,14 @@ Pay careful attention to these instructions when running tests, generating datab
   - When debugging integration tests look at `$PLAYWRIGHT_RESULT_DIRECTORY`. There's a directory for each test failure. In that directory you fill find a `failure.html` containing the rendered DOM of the page on failure and a screenshot of the contents. Use these to debug why it failed.
 - Do not attempt to create or run database migrations. Pause your work and let me know you need a migration run.
   - If you receive errors about missing migrations, missing tables, database connectivity, etc, stop your work and let me know.
+
+### Project Memory & Continuous Learning
+
+- At session start, read `MEMORIES.md` (committed product/domain knowledge and system facts) and, if it exists, `USER.md` (gitignored developer preferences and local environment quirks).
+- Before relying on a `[verified: YYYY-MM-DD ...]` quirk in `USER.md` or `MEMORIES.md` that is >60 days old, run its read-only `check:` probe (if present) or confirm with me; flag contradicted entries at task end.
+- Never modify `MEMORIES.md`, `USER.md`, `instructions.md`, or skills unprompted.
+- At the end of a completed task — never mid-debugging, and staying completely silent when nothing qualifies — load `py-app-reflect` and propose concise learnings **only** if at least one high-signal trigger occurred:
+  1. I corrected your code, workflow, style, or assumptions (especially frustration or standing rules like "always", "never", "stop doing X").
+  2. I explained product purpose, business rules, or domain behavior that isn't obvious from reading the code.
+  3. A non-obvious multi-step debugging loop uncovered a durable root cause that cannot live as a single callsite comment.
+  4. An existing rule, memory, doc, or skill proved wrong, stale, or incomplete, or we built a repeatable multi-step workflow that lacks a skill.
