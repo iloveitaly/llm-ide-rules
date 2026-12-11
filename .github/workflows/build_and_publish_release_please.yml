@@ -53,10 +53,10 @@ jobs:
       # NOTE this permission requires configuration to be set on the repo, check `just github_repo_permissions_create`
       pull-requests: write
     steps:
+      # python releaser publishes `docs` commits as patch releases; config hides that section
+      # passing release-type skips release-please-config.json
       - uses: googleapis/release-please-action@v5
         id: release
-        with:
-          release-type: python
 
   lint:
     runs-on: ubuntu-latest
