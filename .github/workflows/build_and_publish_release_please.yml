@@ -41,6 +41,8 @@ jobs:
           uv lock
           git -c user.name="github-actions[bot]" -c user.email="github-actions[bot]@users.noreply.github.com" commit -am "chore(deps): update uv.lock [skip ci]" && git push || true
   release-please:
+    # config is loaded from the default branch, so a pull request fails until this lands on master
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     needs: [matrix-test]
     outputs:
