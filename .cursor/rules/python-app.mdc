@@ -106,6 +106,11 @@ When accessing database records:
   * Use `TheModel(...).save()` to persist a record
   * Use `TheModel.where(...).order_by(...)` to query records. `.where()` returns a SQLAlchemy select object that you can further customize the query.
   * To iterate over the records, you'll need to end your query chain with `.all()` which returns an interator: `TheModel.where(...)...all()`
+* Default to `TheModel.where(...).order_by(...).all()` over `sqlmodel.select(...)` + `get_session()`.
+  * Only drop down to `select(...)` + `get_session()` when you genuinely need a multi-column projection or join (`TheModel.select(col1, col2)` is still typed by ActiveModel as returning `TheModel`, not tuples).
+* Do not wrap fields in `sqlmodel.col()` unless Pyright requires it (e.g. column methods like `.in_()`, `.ilike()`, `.desc()` on optional fields). Prefer `TheModel.deleted_at == None` and `.order_by(TheModel.id)` directly (`ruff` allows `== None` here).
+* `SoftDeletionMixin` does not auto-filter `.where()` queries; filter explicitly with `TheModel.deleted_at == None`, and call `record.soft_delete()` to soft-delete.
+* `TimestampsMixin` fields (`created_at`, `updated_at`) are `whenever.ZonedDateTime | None`. Their default `.format_iso()` appends `[Etc/UTC]`, which external RFC 3339/W3C consumers (like XML sitemaps) reject — pass `.format_iso(tz_id_display="omit")` for standard ISO 8601.
 * Instead of repulling a record `order = HostScreeningOrder.one(order.id)` refresh it using `order.refresh()`
 
 When writing database models:
