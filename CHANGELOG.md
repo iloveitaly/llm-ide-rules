@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.0.1](https://github.com/iloveitaly/llm-ide-rules/compare/v1.0.0...v1.0.1) (2026-12-21)
+
+
+### Documentation
+
+* add dev reload and project memory instructions ([18186aa](https://github.com/iloveitaly/llm-ide-rules/commit/18186aab1cf326aed9a5a600806e14192472a892))
+* add project memory and continuous learning rules ([e654f40](https://github.com/iloveitaly/llm-ide-rules/commit/e654f40cbb7de9e8b1105b4dac36f8dfaf651795))
+* document in-place dev service reload ([454f3c8](https://github.com/iloveitaly/llm-ide-rules/commit/454f3c89ac6ade58d90863193d6ad0bdeaf8f25a))
+* document production Sentry env file ([6824b35](https://github.com/iloveitaly/llm-ide-rules/commit/6824b3526493098134e9d6ef847815941a9c0b37))
+* document Sentry production environment file ([9014a0a](https://github.com/iloveitaly/llm-ide-rules/commit/9014a0a36c57ffa61dd5a3ae7b6602e4fea6612d))
+* **rules:** update Python typing, ORM, and memory rules ([fd345cb](https://github.com/iloveitaly/llm-ide-rules/commit/fd345cb37df1053da690c35eafc2de3fa747a214))
+* update agent rules and fix glob patterns ([58e308c](https://github.com/iloveitaly/llm-ide-rules/commit/58e308cf9b40478ab0aabb6a074e3bda3513c26e))
+* update database query and typing guidelines ([63c083f](https://github.com/iloveitaly/llm-ide-rules/commit/63c083f7fd17e7ad9f03bd82037311ece3a6fdf4))
+
 ## [1.0.0](https://github.com/iloveitaly/llm-ide-rules/compare/v0.22.0...v1.0.0) (2026-12-03)
 
 
